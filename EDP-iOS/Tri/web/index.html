@@ -474,6 +474,26 @@ nav.tabs button{font-size:11px}
 .tile .mark{display:none!important}
 .tile .putback{display:none;position:absolute;left:50%;bottom:6px;transform:translateX(-50%);padding:4px 9px;border-radius:10px;background:rgba(0,0,0,.72);color:#fff;font-size:11px;font-weight:700;white-space:nowrap}
 .tile.trash .putback{display:block}
+
+/* Page « Gagner de la place » : sobre, des cases, une barre en bas */
+.sp-head h2{font-size:22px;margin:2px 0 4px;letter-spacing:-.01em}
+.sp-head>p{margin:0;color:var(--muted);font-size:15px}
+.sp-head details{margin:8px 0 2px;font-size:14px;color:var(--muted)}
+.sp-head summary{color:var(--accent);font-weight:600;cursor:pointer;list-style:none}.sp-head summary::-webkit-details-marker{display:none}
+.sp-head details p{margin:6px 0 0}
+.sp-sel{position:sticky;top:calc(var(--safe-t) + 58px);z-index:5;display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 2px;margin:8px 0 4px;background:var(--bg);font-size:15px}
+.sp-sel button{color:var(--accent);font-weight:600;white-space:nowrap;font-size:15px}
+.sp-grid{grid-template-columns:repeat(3,minmax(0,1fr));border-radius:14px;margin-bottom:96px}
+@media (min-width:700px){.sp-grid{grid-template-columns:repeat(5,minmax(0,1fr))}}
+.sp-grid .pick{border-radius:0;aspect-ratio:auto;padding-top:100%}
+.sp-grid .pick img{position:absolute;inset:0}
+.sp-bar{position:fixed;left:0;right:0;bottom:calc(var(--nav-h) + var(--safe-b) + 6px);z-index:25;padding:10px 16px;max-width:560px;margin:0 auto}
+@media (min-width:900px){.sp-bar{left:230px;bottom:16px}}
+.sp-bar .btn{box-shadow:0 6px 20px rgba(0,0,0,.25);height:52px}
+.sp-two{display:grid;grid-template-columns:3fr 2fr;gap:8px}
+.sp-two .btn{flex-direction:column;gap:0;height:56px;line-height:1.15;white-space:normal;padding:0 10px}
+.sp-two .btn small{font-size:11px;font-weight:500;opacity:.85}
+.sp-prog{background:var(--card);border-radius:16px;padding:12px 14px;box-shadow:var(--shadow)}
 </style>
 </head>
 <body>
@@ -547,6 +567,14 @@ nav.tabs button{font-size:11px}
         <div class="section-title"><span>Bibliothèque</span></div>
         <div class="list" id="libList"></div>
       </div>
+    </section>
+
+    <!-- GAGNER DE LA PLACE : choisir les photos -->
+    <section class="view" id="v-space">
+      <div class="sp-head" id="spHead"></div>
+      <div class="sp-sel" id="spSel"></div>
+      <div class="grid sp-grid" id="spGrid"></div>
+      <div class="sp-bar" id="spBarWrap"></div>
     </section>
 
     <!-- COFFRE (appli iPhone) -->
@@ -1235,7 +1263,7 @@ document.addEventListener('click', e => {
    Navigation
    ========================================================= */
 const TITLES = { home: 'Accueil', swipe: 'Trier', dups: 'Doublons', albums: 'Albums', trash: 'Corbeille', pile: '', guided: 'À supprimer', vault: 'Coffre' };
-const SUB = { pile: true, guided: true, vault: true };
+const SUB = { pile: true, guided: true, vault: true, space: true };
 function show(v) {
   if (!SUB[v] && !SUB[currentView]) prevView = v;
   if (SUB[v] && !SUB[currentView]) prevView = currentView;
@@ -1258,6 +1286,7 @@ function refreshView() {
   else if (v === 'pile') renderPile();
   else if (v === 'guided') renderGuided();
   else if (v === 'vault') renderVault();
+  else if (v === 'space') renderSpaceView();
 }
 $$('nav.tabs button').forEach(b => b.addEventListener('click', () => show(b.dataset.v)));
 $('#btnBack').addEventListener('click', () => show(currentView === 'guided' ? 'trash' : prevView));
@@ -1364,53 +1393,56 @@ function renderSpace(all) {
   $('#spaceSec').innerHTML = `<div class="section-title"><span>Gagner de la place</span><span class="muted small" style="flex:none;text-transform:none;letter-spacing:0">environ ${fmtSize(total)}</span></div>
     <div class="list">${rows.map(r => `<button class="lrow" data-space="${r.k}"><span class="ic sp">${r.d.ic}</span><span class="lbl">${r.d.title}<span class="muted small" style="display:block">${plural(r.n, 'élément')} · environ ${fmtSize(r.gain)} à gagner</span></span>${IC.chev}</button>`).join('')}</div>`;
 }
+let spState = null;
+const SPACE_SHORT = { live: 'La photo ne change pas : seule la petite vidéo de 3 secondes disparaît.', jpg: 'Ça ne change rien à tes photos : elles passent juste au format d’Apple, deux fois plus léger.', bigvid: 'Tes vidéos restent les mêmes, juste en fichier plus léger.' };
 function spaceSheet(k) {
-  const d = SPACE[k], list = [...P.values()].filter(BASE[k].filter);
+  const list = [...P.values()].filter(BASE[k].filter);
   if (!list.length) return;
-  const gain = list.reduce((t, p) => t + d.est(p), 0);
-  openSheet(`<h3 style="margin:4px 0 6px">${d.title}</h3><p class="muted small" style="margin:0 0 12px">${d.how}</p>
-    <div class="space-gain"><b>~${fmtSize(gain)}</b><span class="muted small">à gagner sur ${plural(list.length, 'élément')}</span></div>
-    <p class="muted small">iOS te demandera une seule fois de confirmer : les originaux iront dans « Supprimés récemment » (30 jours pour changer d’avis).</p>
-    <div class="pick-head"><span id="pickTxt"></span><button class="btn ghost sm" id="pickAll"></button></div>
-    <div class="pick-help muted small">Touche une photo pour la retirer : seules les photos cochées en bleu seront ${k === 'bigvid' ? 'compressées' : 'converties'}.</div>
-    <div class="pick-grid">${list.map(p => `<button class="pick on" data-pk="${esc(p.id)}" aria-pressed="true"><img src="${thumbs.get(p.id) || ''}" alt="" loading="lazy">${p.kind === 'video' ? `<span class="pick-dur">${fmtSize(p.size || 0)}</span>` : ''}<span class="pick-dot">✓</span></button>`).join('')}</div>
-    <div class="pick-cta">${k === 'bigvid' ? `<button class="btn block" data-sprun="0"></button><button class="btn secondary block" data-sprun="1" style="margin-top:8px"></button>`
-      : `<button class="btn block" data-sprun="0"></button>`}</div>
-    <div class="space-prog hidden" id="spProg"><div class="progress ok"><div id="spBar"></div></div><div class="muted small" id="spTxt">Préparation…</div></div>`);
-  const chosen = new Set(list.map(p => p.id));
-  const sync = () => {
-    const sel = list.filter(p => chosen.has(p.id)), n = sel.length, g = sel.reduce((t, p) => t + d.est(p), 0);
-    $('#pickTxt').innerHTML = `<b>${n} sur ${list.length}</b> choisi${n > 1 ? 's' : ''} · ~${fmtSize(g)}`;
-    $('#pickAll').textContent = n === list.length ? 'Tout décocher' : 'Tout cocher';
-    const what = k === 'bigvid' ? ['Compresser', 'vidéo', 'vidéos'] : ['Convertir', 'photo', 'photos'];
-    $$('#sheet [data-sprun]').forEach(b => { b.disabled = !n;
-      b.textContent = k === 'bigvid' ? `${what[0]} ${plural(n, what[1], what[2])} · ${b.dataset.sprun === '1' ? 'forte (plus léger, un peu moins net)' : 'normale (conseillée)'}` : `${what[0]} ${plural(n, what[1], what[2])}`; });
-  };
-  sync();
-  $('#sheet').onclick = e => {
-    const t = e.target.closest('[data-pk]');
-    if (t) { const id = t.dataset.pk, on = !chosen.has(id); on ? chosen.add(id) : chosen.delete(id); t.classList.toggle('on', on); t.setAttribute('aria-pressed', on); t.querySelector('.pick-dot').textContent = on ? '✓' : ''; sync(); return; }
-    if (e.target.closest('#pickAll')) { const all = chosen.size !== list.length; list.forEach(p => all ? chosen.add(p.id) : chosen.delete(p.id)); $$('#sheet .pick').forEach(x => { x.classList.toggle('on', all); x.setAttribute('aria-pressed', all); x.querySelector('.pick-dot').textContent = all ? '✓' : ''; }); sync(); return; }
-    const b = e.target.closest('[data-sprun]'); if (b && !b.disabled) runSpace(k, list.filter(p => chosen.has(p.id)), b.dataset.sprun === '1');
-  };
+  spState = { k, list, chosen: new Set(list.map(p => p.id)), busy: false };
+  TITLES.space = k === 'bigvid' ? 'Vidéos' : k === 'live' ? 'Live Photos' : 'Photos JPG';
+  show('space');
 }
+function renderSpaceView() {
+  if (!spState) { show('home'); return; }
+  const { k, list } = spState, d = SPACE[k];
+  $('#spHead').innerHTML = `<h2>${d.title}</h2><p>${SPACE_SHORT[k]}</p>
+    <details><summary>En savoir plus</summary><p>${d.how}</p><p>iOS te demandera une seule fois de confirmer. Les originaux iront dans « Supprimés récemment » : 30 jours pour changer d’avis, et la place est vraiment libérée quand ce dossier est vidé.</p></details>`;
+  $('#spGrid').innerHTML = list.map(p => `<button class="tile pick on" data-pk="${esc(p.id)}" aria-pressed="true"><img src="${thumbs.get(p.id) || ''}" alt="" loading="lazy" decoding="async">${p.kind === 'video' ? `<span class="pick-dur">${fmtSize(p.size || 0)}</span>` : ''}<span class="pick-dot">✓</span></button>`).join('');
+  spSync();
+}
+function spSync() {
+  const { k, list, chosen } = spState, d = SPACE[k];
+  const sel = list.filter(p => chosen.has(p.id)), n = sel.length, g = sel.reduce((t, p) => t + d.est(p), 0);
+  $('#spSel').innerHTML = `<span><b>${n}</b> sur ${list.length} · <b>~${fmtSize(g)}</b> à gagner</span><button id="spAll">${n === list.length ? 'Tout décocher' : 'Tout cocher'}</button>`;
+  const noun = k === 'bigvid' ? plural(n, 'vidéo') : plural(n, 'photo');
+  $('#spBarWrap').innerHTML = spState.busy ? `<div class="sp-prog"><div class="progress ok"><div id="spBar"></div></div><div class="muted small" id="spTxt">Préparation…</div></div>`
+    : k === 'bigvid' ? `<div class="sp-two"><button class="btn" data-sprun="0" ${n ? '' : 'disabled'}>Compresser ${noun}<small>Normale · conseillée</small></button><button class="btn secondary" data-sprun="1" ${n ? '' : 'disabled'}>Plus léger<small>Un peu moins net</small></button></div>`
+    : `<button class="btn block" data-sprun="0" ${n ? '' : 'disabled'}>${k === 'live' ? 'Alléger' : 'Convertir'} ${noun}</button>`;
+}
+document.addEventListener('click', e => {
+  if (currentView !== 'space' || !spState) return;
+  const t = e.target.closest('[data-pk]');
+  if (t) { const id = t.dataset.pk, on = !spState.chosen.has(id); on ? spState.chosen.add(id) : spState.chosen.delete(id); t.classList.toggle('on', on); t.setAttribute('aria-pressed', on); t.querySelector('.pick-dot').textContent = on ? '✓' : ''; spSync(); return; }
+  if (e.target.closest('#spAll')) { const all = spState.chosen.size !== spState.list.length; spState.list.forEach(p => all ? spState.chosen.add(p.id) : spState.chosen.delete(p.id)); $$('#spGrid .pick').forEach(x => { x.classList.toggle('on', all); x.setAttribute('aria-pressed', all); x.querySelector('.pick-dot').textContent = all ? '✓' : ''; }); spSync(); return; }
+  const b = e.target.closest('#spBarWrap [data-sprun]'); if (b && !b.disabled) runSpace(spState.k, spState.list.filter(p => spState.chosen.has(p.id)), b.dataset.sprun === '1');
+});
 async function runSpace(k, list, strong) {
   const d = SPACE[k];
-  $$('#sheet [data-sprun]').forEach(b => b.disabled = true); $('#spProg').classList.remove('hidden');
+  spState.busy = true; spSync();
   const onProg = e => { if (e.detail.name !== 'space') return; const { done, total } = e.detail.data; $('#spBar').style.width = (done / total * 100) + '%'; $('#spTxt').textContent = `${done}/${total} préparé(s)…`; };
   window.addEventListener('tri-native', onProg);
   // on retient les choix faits sur chaque photo pour les remettre sur la nouvelle (même date)
   const carry = new Map(list.map(p => [p.date, { status: p.status, albums: p.albums.slice(), fav: p.fav, toVault: p.toVault }]));
   try {
     const r = await native(d.call, { ids: list.map(p => p.id.slice(3)), strong });
-    if (!r.done || !r.count) { toast(r.done ? 'Rien à gagner : les fichiers étaient déjà légers.' : 'Annulé : rien n’a changé.'); closeSheet(); return; }
+    if (!r.done || !r.count) { toast(r.done ? 'Rien à gagner : les fichiers étaient déjà légers.' : 'Annulé : rien n’a changé.'); spState.busy = false; spSync(); return; }
     stats.freed = (stats.freed || 0) + (r.saved || 0); stats.converted = (stats.converted || 0) + r.count; saveStats();
-    closeSheet();
+    spState = null; show('home');
     await importNative({ quiet: true });
     for (const p of P.values()) { const c = carry.get(p.date); if (c && !p.status) { Object.assign(p, c, { albums: c.albums }); markDirty(p.id); } }
     renderAll(); try { confetti(); } catch (e) {}
     toast(`${plural(r.count, 'élément allégé', 'éléments allégés')} · ${fmtSize(r.saved || 0)} gagnés`, { ms: 5000 });
-  } catch (e) { toast(e.message || 'Conversion impossible'); closeSheet(); }
+  } catch (e) { toast(e.message || 'Conversion impossible'); if (spState) { spState.busy = false; spSync(); } }
   finally { window.removeEventListener('tri-native', onProg); }
 }
 
