@@ -37,6 +37,12 @@ final class TriWebViewController: UIViewController, WKScriptMessageHandler, WKNa
 
     override func viewDidLoad() {
         super.viewDidLoad()
+        // le coffre se referme dès que l'appli passe en arrière-plan
+        NotificationCenter.default.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
+            guard Vault.unlocked else { return }
+            Vault.unlocked = false
+            self?.emit("vaultLocked", [:])
+        }
         webView.load(URLRequest(url: URL(string: "tri://app/index.html")!))
     }
 
@@ -135,6 +141,34 @@ final class TriWebViewController: UIViewController, WKScriptMessageHandler, WKNa
             do { try data.write(to: url); presentShare([url]); reply(true, [String: Any]()) }
             catch { reply(false, "Impossible de préparer le fichier.") }
 
+        // Gagner de la place : chaque fonction recrée les photos et supprime les originales (une confirmation iOS)
+        case "photos.liveToStill", "photos.toHEIC", "photos.compressVideos":
+            let progress: (Int, Int) -> Void = { [weak self] d, t in self?.emit("space", ["done": d, "total": t]) }
+            let finish: (Bool, Int, Int64) -> Void = { ok, count, saved in reply(true, ["done": ok, "count": count, "saved": saved]) }
+            let list = Array(ids.prefix(500))
+            if type == "photos.liveToStill" { PhotoLibrary.liveToStill(list, progress: progress, finish) }
+            else if type == "photos.toHEIC" { PhotoLibrary.toHEIC(list, progress: progress, finish) }
+            else { PhotoLibrary.compressVideos(list, strong: (payload["strong"] as? Bool) ?? false, progress: progress, finish) }
+
+        // Coffre privé (Face ID / code)
+        case "vault.unlock":
+            Vault.unlock { ok, err in if ok { reply(true, ["items": Vault.list()]) } else { reply(false, err ?? "Coffre non ouvert.") } }
+        case "vault.lock":
+            Vault.unlocked = false; reply(true, [String: Any]())
+        case "vault.list":
+            if Vault.unlocked { reply(true, ["items": Vault.list()]) } else { reply(false, "Coffre fermé.") }
+        case "vault.add":
+            Vault.add(ids) { ok, count in reply(true, ["done": ok, "count": count]) }
+        case "vault.restore":
+            Vault.restore(ids) { ok, count in reply(true, ["done": ok, "count": count]) }
+        case "vault.remove":
+            guard Vault.unlocked else { reply(false, "Coffre fermé."); break }
+            reply(true, ["count": Vault.remove(ids)])
+        case "vault.share":
+            let urls = ids.compactMap { Vault.fileURL($0) }
+            guard !urls.isEmpty else { reply(false, "Rien à partager."); break }
+            presentShare(urls); reply(true, ["count": urls.count])
+
         case "haptic":
             let strong = (payload["strong"] as? Bool) ?? false
             UIImpactFeedbackGenerator(style: strong ? .medium : .light).impactOccurred()
@@ -232,6 +266,14 @@ final class TriSchemeHandler: NSObject, WKURLSchemeHandler {
         setActive(urlSchemeTask, true)
         if url.path.hasPrefix("/ph/") {
             servePhoto(urlSchemeTask, url: url)
+        } else if url.path.hasPrefix("/vault/") {
+            let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+            let id = query.first(where: { $0.name == "id" })?.value ?? ""
+            let size = CGFloat(min(max(Double(query.first(where: { $0.name == "s" })?.value ?? "") ?? 480, 64), 4096))
+            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+                if let data = Vault.jpeg(id: id, size: size) { self?.respond(urlSchemeTask, mime: "image/jpeg", data: data) }
+                else { self?.respond(urlSchemeTask, status: 403, mime: "text/plain", data: Data("Coffre fermé".utf8)) }
+            }
         } else {
             serveFile(urlSchemeTask, path: url.path)
         }

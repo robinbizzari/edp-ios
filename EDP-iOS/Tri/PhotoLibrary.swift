@@ -51,6 +51,7 @@ enum PhotoLibrary {
                     "dur": video ? asset.duration : 0,
                     "shot": asset.mediaSubtypes.contains(.photoScreenshot),
                     "fav": asset.isFavorite,
+                    "live": asset.mediaSubtypes.contains(.photoLive),
                 ])
             }
             DispatchQueue.main.async { done(out) }
