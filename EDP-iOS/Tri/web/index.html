@@ -1338,8 +1338,8 @@ function renderHome() {
    Gagner de la place (appli iPhone) : Live Photos, HEIC, vidéos
    ========================================================= */
 const SPACE = {
-  live: { title: 'Live Photos → photos fixes', ic: '◎', est: p => 1.6e6, how: 'Garde la photo, retire la petite vidéo de la Live Photo. La photo est recréée avec la même date, le même lieu et les mêmes albums.', call: 'photos.liveToStill' },
-  jpg: { title: 'JPG et PNG → HEIC', ic: 'H', est: p => (p.size || 0) * 0.45, how: 'Même image, format moderne d’Apple environ deux fois plus léger. Date, lieu et albums gardés.', call: 'photos.toHEIC' },
+  live: { title: 'Live Photos → photos fixes', ic: '◎', est: p => 1.6e6, how: 'La photo reste exactement la même. Seule la petite vidéo de 3 secondes qui bouge quand tu appuies dessus disparaît. Même date, même lieu, mêmes albums.', call: 'photos.liveToStill' },
+  jpg: { title: 'JPG et PNG → HEIC', ic: 'H', est: p => (p.size || 0) * 0.45, how: 'Ça ne change rien à tes photos : même image, mêmes couleurs, même date, même lieu, mêmes albums. Elles sont juste enregistrées dans le format d’Apple (HEIC), environ deux fois plus léger. Surtout utile pour les images reçues (WhatsApp, Snapchat, Internet) et les vieilles photos.', call: 'photos.toHEIC' },
   bigvid: { title: 'Compresser les vidéos lourdes', ic: '▶', est: p => (p.size || 0) * 0.5, how: 'Recrée chaque vidéo en plus léger (1080p HEVC, ou 720p pour la compression forte). On ne garde la nouvelle que si elle est vraiment plus légère.', call: 'photos.compressVideos' },
 };
 function renderSpace(all) {
