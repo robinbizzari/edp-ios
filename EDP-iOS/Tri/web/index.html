@@ -457,6 +457,23 @@ nav.tabs button{font-size:11px}
 .vault-lock{width:64px;height:64px;margin:4px auto 10px;border-radius:20px;display:grid;place-items:center;background:#1c1c1e;color:#fff}.vault-lock svg{width:32px;height:32px}
 .tile.sel{outline:3px solid var(--accent);outline-offset:-3px}.tile.sel img{opacity:.75}
 .vbadge{position:absolute;right:5px;top:5px;font-size:11px;padding:2px 6px;border-radius:6px;background:rgba(0,0,0,.55);color:#fff}
+
+/* Choisir les photos à convertir : cochée = bleu ✓, retirée = grisée avec un rond vide */
+.pick-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin:6px 0 4px}
+.pick-help{margin-bottom:8px}
+.pick-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:4px;max-height:44vh;overflow-y:auto;border-radius:12px}
+.pick{position:relative;aspect-ratio:1;border-radius:8px;overflow:hidden;background:var(--line)}
+.pick img{width:100%;height:100%;object-fit:cover;display:block;opacity:.35;filter:grayscale(.7);transition:opacity .15s,filter .15s}
+.pick.on img{opacity:1;filter:none}
+.pick-dot{position:absolute;right:5px;top:5px;width:24px;height:24px;border-radius:50%;display:grid;place-items:center;font-size:14px;font-weight:800;color:#fff;border:2px solid #fff;background:rgba(0,0,0,.25)}
+.pick.on .pick-dot{background:var(--accent);border-color:var(--accent)}
+.pick.on{box-shadow:inset 0 0 0 3px var(--accent)}
+.pick-dur{position:absolute;left:4px;bottom:4px;font-size:10px;font-weight:700;padding:1px 5px;border-radius:5px;background:rgba(0,0,0,.6);color:#fff}
+.pick-cta{padding-top:12px}
+/* Grilles : plus de rond vert/rouge ; une photo jetée est grisée avec « Remettre » */
+.tile .mark{display:none!important}
+.tile .putback{display:none;position:absolute;left:50%;bottom:6px;transform:translateX(-50%);padding:4px 9px;border-radius:10px;background:rgba(0,0,0,.72);color:#fff;font-size:11px;font-weight:700;white-space:nowrap}
+.tile.trash .putback{display:block}
 </style>
 </head>
 <body>
@@ -1169,7 +1186,7 @@ function updateBadges() {
 function tileHTML(p, extra = '') {
   return `<div class="tile ${tileCls(p)}" data-n="${p._n}">${extra}<img loading="lazy" decoding="async" src="${thumbs.get(p.id) || ''}" alt="">` +
     (p.kind === 'video' ? `<span class="vid">▶ ${fmtDur(p.dur || 0)}</span>` : '') +
-    `<span class="favb">★</span><button class="mark" data-act="toggle" aria-label="Jeter ou restaurer">${IC.x}${IC.k}</button></div>`;
+    `<span class="favb">★</span><button class="putback" data-act="toggle" aria-label="Remettre cette photo">↺ Remettre</button></div>`;
 }
 const gridObservers = new WeakMap();
 function renderGrid(container, list, byMonth) {
@@ -1208,10 +1225,7 @@ document.addEventListener('click', e => {
   const tile = e.target.closest('.tile[data-n]');
   if (!tile || e.target.closest('#viewer,#compare')) return;
   const p = P.get(byN[+tile.dataset.n]); if (!p) return;
-  if (e.target.closest('[data-act="toggle"]')) {
-    decide(p.id, p.status === 'trash' ? ACT.reset : ACT.trash);
-    return;
-  }
+  if (e.target.closest('[data-act="toggle"]')) { decide(p.id, ACT.reset); return; }   // seulement sur une photo jetée : la remettre
   const host = tile.closest('[data-host]');
   const ids = host && host._ids ? host._ids : [...(tile.parentElement.querySelectorAll('.tile[data-n]'))].map(t => byN[+t.dataset.n]);
   openViewer(ids, ids.indexOf(p.id));
@@ -1357,11 +1371,28 @@ function spaceSheet(k) {
   openSheet(`<h3 style="margin:4px 0 6px">${d.title}</h3><p class="muted small" style="margin:0 0 12px">${d.how}</p>
     <div class="space-gain"><b>~${fmtSize(gain)}</b><span class="muted small">à gagner sur ${plural(list.length, 'élément')}</span></div>
     <p class="muted small">iOS te demandera une seule fois de confirmer : les originaux iront dans « Supprimés récemment » (30 jours pour changer d’avis).</p>
-    ${k === 'bigvid' ? `<button class="btn block" data-sprun="0">Compression normale (conseillée)</button><button class="btn secondary block" data-sprun="1" style="margin-top:8px">Compression forte (plus léger, un peu moins net)</button>`
-      : `<button class="btn block" data-sprun="0">Convertir ${plural(list.length, 'élément')}</button>`}
-    <button class="btn ghost block" data-pile="${k}" style="margin-top:8px">Voir les photos</button>
+    <div class="pick-head"><span id="pickTxt"></span><button class="btn ghost sm" id="pickAll"></button></div>
+    <div class="pick-help muted small">Touche une photo pour la retirer : seules les photos cochées en bleu seront ${k === 'bigvid' ? 'compressées' : 'converties'}.</div>
+    <div class="pick-grid">${list.map(p => `<button class="pick on" data-pk="${esc(p.id)}" aria-pressed="true"><img src="${thumbs.get(p.id) || ''}" alt="" loading="lazy">${p.kind === 'video' ? `<span class="pick-dur">${fmtSize(p.size || 0)}</span>` : ''}<span class="pick-dot">✓</span></button>`).join('')}</div>
+    <div class="pick-cta">${k === 'bigvid' ? `<button class="btn block" data-sprun="0"></button><button class="btn secondary block" data-sprun="1" style="margin-top:8px"></button>`
+      : `<button class="btn block" data-sprun="0"></button>`}</div>
     <div class="space-prog hidden" id="spProg"><div class="progress ok"><div id="spBar"></div></div><div class="muted small" id="spTxt">Préparation…</div></div>`);
-  $('#sheet').onclick = e => { const b = e.target.closest('[data-sprun]'); if (b) runSpace(k, list, b.dataset.sprun === '1'); if (e.target.closest('[data-pile]')) closeSheet(); };
+  const chosen = new Set(list.map(p => p.id));
+  const sync = () => {
+    const sel = list.filter(p => chosen.has(p.id)), n = sel.length, g = sel.reduce((t, p) => t + d.est(p), 0);
+    $('#pickTxt').innerHTML = `<b>${n} sur ${list.length}</b> choisi${n > 1 ? 's' : ''} · ~${fmtSize(g)}`;
+    $('#pickAll').textContent = n === list.length ? 'Tout décocher' : 'Tout cocher';
+    const what = k === 'bigvid' ? ['Compresser', 'vidéo', 'vidéos'] : ['Convertir', 'photo', 'photos'];
+    $$('#sheet [data-sprun]').forEach(b => { b.disabled = !n;
+      b.textContent = k === 'bigvid' ? `${what[0]} ${plural(n, what[1], what[2])} · ${b.dataset.sprun === '1' ? 'forte (plus léger, un peu moins net)' : 'normale (conseillée)'}` : `${what[0]} ${plural(n, what[1], what[2])}`; });
+  };
+  sync();
+  $('#sheet').onclick = e => {
+    const t = e.target.closest('[data-pk]');
+    if (t) { const id = t.dataset.pk, on = !chosen.has(id); on ? chosen.add(id) : chosen.delete(id); t.classList.toggle('on', on); t.setAttribute('aria-pressed', on); t.querySelector('.pick-dot').textContent = on ? '✓' : ''; sync(); return; }
+    if (e.target.closest('#pickAll')) { const all = chosen.size !== list.length; list.forEach(p => all ? chosen.add(p.id) : chosen.delete(p.id)); $$('#sheet .pick').forEach(x => { x.classList.toggle('on', all); x.setAttribute('aria-pressed', all); x.querySelector('.pick-dot').textContent = all ? '✓' : ''; }); sync(); return; }
+    const b = e.target.closest('[data-sprun]'); if (b && !b.disabled) runSpace(k, list.filter(p => chosen.has(p.id)), b.dataset.sprun === '1');
+  };
 }
 async function runSpace(k, list, strong) {
   const d = SPACE[k];
