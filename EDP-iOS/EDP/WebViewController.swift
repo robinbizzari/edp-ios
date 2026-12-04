@@ -116,8 +116,10 @@ final class WebViewController: UIViewController, WKScriptMessageHandler, WKNavig
 
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
         // n'accepte que les demandes venant de ton serveur EDP
+        // ... et jamais des pages de l'ENT relayées par EDP (/entp/) : leur JavaScript n'est pas le nôtre
         guard message.frameInfo.isMainFrame,
               message.frameInfo.securityOrigin.host == Config.serverURL.host,
+              !(message.frameInfo.request.url?.path.hasPrefix("/entp/") ?? false),
               let body = message.body as? [String: Any],
               let id = (body["id"] as? NSNumber)?.intValue,
               let type = body["type"] as? String else { return }
