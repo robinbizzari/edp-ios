@@ -1340,7 +1340,7 @@ function renderHome() {
 const SPACE = {
   live: { title: 'Live Photos → photos fixes', ic: '◎', est: p => 1.6e6, how: 'La photo reste exactement la même. Seule la petite vidéo de 3 secondes qui bouge quand tu appuies dessus disparaît. Même date, même lieu, mêmes albums.', call: 'photos.liveToStill' },
   jpg: { title: 'JPG et PNG → HEIC', ic: 'H', est: p => (p.size || 0) * 0.45, how: 'Ça ne change rien à tes photos : même image, mêmes couleurs, même date, même lieu, mêmes albums. Elles sont juste enregistrées dans le format d’Apple (HEIC), environ deux fois plus léger. Surtout utile pour les images reçues (WhatsApp, Snapchat, Internet) et les vieilles photos.', call: 'photos.toHEIC' },
-  bigvid: { title: 'Compresser les vidéos lourdes', ic: '▶', est: p => (p.size || 0) * 0.5, how: 'Recrée chaque vidéo en plus léger (1080p HEVC, ou 720p pour la compression forte). On ne garde la nouvelle que si elle est vraiment plus légère.', call: 'photos.compressVideos' },
+  bigvid: { title: 'Compresser les vidéos lourdes', ic: '▶', est: p => (p.size || 0) * 0.5, how: 'Tes vidéos restent les mêmes (même son, même durée, même date, mêmes albums), mais en fichier plus léger. Compression normale : qualité « Full HD », la différence ne se voit pas sur un téléphone, environ moitié moins lourd. Compression forte : qualité « HD », un peu moins nette sur grand écran, encore plus légère. Si une vidéo ne devient pas vraiment plus légère, Tri n’y touche pas.', call: 'photos.compressVideos' },
 };
 function renderSpace(all) {
   if (!NATIVE) { $('#spaceSec').innerHTML = ''; return; }
@@ -1357,7 +1357,7 @@ function spaceSheet(k) {
   openSheet(`<h3 style="margin:4px 0 6px">${d.title}</h3><p class="muted small" style="margin:0 0 12px">${d.how}</p>
     <div class="space-gain"><b>~${fmtSize(gain)}</b><span class="muted small">à gagner sur ${plural(list.length, 'élément')}</span></div>
     <p class="muted small">iOS te demandera une seule fois de confirmer : les originaux iront dans « Supprimés récemment » (30 jours pour changer d’avis).</p>
-    ${k === 'bigvid' ? `<button class="btn block" data-sprun="0">Compression normale (1080p)</button><button class="btn secondary block" data-sprun="1" style="margin-top:8px">Compression forte (720p)</button>`
+    ${k === 'bigvid' ? `<button class="btn block" data-sprun="0">Compression normale (conseillée)</button><button class="btn secondary block" data-sprun="1" style="margin-top:8px">Compression forte (plus léger, un peu moins net)</button>`
       : `<button class="btn block" data-sprun="0">Convertir ${plural(list.length, 'élément')}</button>`}
     <button class="btn ghost block" data-pile="${k}" style="margin-top:8px">Voir les photos</button>
     <div class="space-prog hidden" id="spProg"><div class="progress ok"><div id="spBar"></div></div><div class="muted small" id="spTxt">Préparation…</div></div>`);
