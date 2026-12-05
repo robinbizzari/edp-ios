@@ -151,6 +151,9 @@ final class TriWebViewController: UIViewController, WKScriptMessageHandler, WKNa
             else if type == "photos.toHEIC" { PhotoLibrary.toHEIC(list, progress: progress, finish) }
             else { PhotoLibrary.compressVideos(list, strong: (payload["strong"] as? Bool) ?? false, progress: progress, finish) }
 
+        case "photos.faces":
+            Faces.quality(Array(ids.prefix(60))) { items in reply(true, ["items": items]) }
+
         // Coffre privé (Face ID / code)
         case "vault.unlock":
             Vault.unlock { ok, err in if ok { reply(true, ["items": Vault.list()]) } else { reply(false, err ?? "Coffre non ouvert.") } }
