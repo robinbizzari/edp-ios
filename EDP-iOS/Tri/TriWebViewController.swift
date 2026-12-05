@@ -26,6 +26,7 @@ final class TriWebViewController: UIViewController, WKScriptMessageHandler, WKNa
         web.allowsBackForwardNavigationGestures = false
         web.allowsLinkPreview = false
         web.scrollView.contentInsetAdjustmentBehavior = .never
+        web.scrollView.bouncesZoom = false
         web.isOpaque = false
         let background = UIColor(named: "LaunchBg") ?? .systemBackground
         web.backgroundColor = background
@@ -338,5 +339,10 @@ final class TriSchemeHandler: NSObject, WKURLSchemeHandler {
             self.setActive(task, false)
         }
         if Thread.isMainThread { send() } else { DispatchQueue.main.async(execute: send) }
+    }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        webView.scrollView.pinchGestureRecognizer?.isEnabled = false
+        webView.scrollView.setZoomScale(1, animated: false)
     }
 }

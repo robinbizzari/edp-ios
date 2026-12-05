@@ -2,7 +2,7 @@
 <html lang="fr">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
@@ -494,6 +494,9 @@ nav.tabs button{font-size:11px}
 .sp-two .btn{flex-direction:column;gap:0;height:56px;line-height:1.15;white-space:normal;padding:0 10px}
 .sp-two .btn small{font-size:11px;font-weight:500;opacity:.85}
 .sp-prog{background:var(--card);border-radius:16px;padding:12px 14px;box-shadow:var(--shadow)}
+
+/* Pas de zoom de la page (pincement, double-tap) : seule la visionneuse zoome, avec ses propres gestes */
+html,body{touch-action:pan-x pan-y;-webkit-text-size-adjust:100%;overscroll-behavior:none}
 </style>
 </head>
 <body>
@@ -713,6 +716,9 @@ nav.tabs button{font-size:11px}
 <canvas id="confetti" class="hidden"></canvas>
 
 <script>
+// pas de zoom de la page entière (la visionneuse a son propre zoom)
+['gesturestart', 'gesturechange', 'gestureend'].forEach(t => document.addEventListener(t, e => e.preventDefault(), { passive: false }));
+
 (() => {
 'use strict';
 
