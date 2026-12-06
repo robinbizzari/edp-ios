@@ -145,8 +145,10 @@ final class TriWebViewController: UIViewController, WKScriptMessageHandler, WKNa
         // Gagner de la place : chaque fonction recrée les photos et supprime les originales (une confirmation iOS)
         case "photos.liveToStill", "photos.toHEIC", "photos.compressVideos":
             let progress: (Int, Int) -> Void = { [weak self] d, t in self?.emit("space", ["done": d, "total": t]) }
-            let finish: (Bool, Int, Int64) -> Void = { ok, count, saved in reply(true, ["done": ok, "count": count, "saved": saved]) }
-            let list = Array(ids.prefix(500))
+            let finish: (PhotoLibrary.Result) -> Void = { r in
+                reply(true, ["done": r.ok, "count": r.count, "saved": r.saved, "noGain": r.noGain, "failed": r.failed, "error": r.error ?? ""])
+            }
+            let list = Array(ids.prefix(300))   // l'appli envoie des lots de 300 (une confirmation iOS par lot)
             if type == "photos.liveToStill" { PhotoLibrary.liveToStill(list, progress: progress, finish) }
             else if type == "photos.toHEIC" { PhotoLibrary.toHEIC(list, progress: progress, finish) }
             else { PhotoLibrary.compressVideos(list, strong: (payload["strong"] as? Bool) ?? false, progress: progress, finish) }

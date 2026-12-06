@@ -459,9 +459,9 @@ const BASE = {
   fav:    { label: 'Favoris', filter: p => p.fav, review: true },
   kept:   { label: 'Gardées', filter: p => p.status === 'keep', review: true },
   otd:    { label: 'Ce jour-là', filter: p => isOtd(p), order: 'date-asc', review: true },
-  live:   { label: 'Live Photos', filter: p => p.live && p.status !== 'trash', order: 'size', review: true },
-  jpg:    { label: 'Photos JPG et PNG', filter: p => isJpg(p), order: 'size', review: true },
-  bigvid: { label: 'Vidéos à compresser', filter: p => p.kind === 'video' && p.status !== 'trash' && (p.size || 0) > 20e6, order: 'size', review: true },
+  live:   { label: 'Live Photos', filter: p => p.live && p.status !== 'trash' && !(p.noGain || {}).live, order: 'size', review: true },
+  jpg:    { label: 'Photos JPG et PNG', filter: p => isJpg(p) && !(p.noGain || {}).jpg, order: 'size', review: true },
+  bigvid: { label: 'Vidéos à compresser', filter: p => p.kind === 'video' && p.status !== 'trash' && (p.size || 0) > 20e6 && !(p.noGain || {}).bigvid, order: 'size', review: true },
   vault:  { label: 'Pour le coffre', filter: p => p.toVault, review: true },
   oldshot: { label: "Captures d'écran de plus de 6 mois", filter: p => TASTE.oldshot.is(p) && p.status !== 'trash', order: 'date-asc', review: true },
   msg:    { label: 'Photos reçues', filter: p => TASTE.msg.is(p) && p.status !== 'trash', review: true },
@@ -785,7 +785,7 @@ function renderSpaceView() {
   if (!spState) { show('home'); return; }
   const { k, list } = spState, d = SPACE[k];
   $('#spHead').innerHTML = `<h2>${d.title}</h2><p>${SPACE_SHORT[k]}</p>
-    <details><summary>En savoir plus</summary><p>${d.how}</p><p>iOS te demandera une seule fois de confirmer. Les originaux iront dans « Supprimés récemment » : 30 jours pour changer d’avis, et la place est vraiment libérée quand ce dossier est vidé.</p></details>`;
+    <details><summary>En savoir plus</summary><p>${d.how}</p><p>iOS te demandera de confirmer (une fois par lot de 250). Les originaux iront dans « Supprimés récemment » : 30 jours pour changer d’avis, et la place est vraiment libérée quand ce dossier est vidé.</p></details>`;
   $('#spGrid').innerHTML = list.map(p => `<button class="tile pick on" data-pk="${esc(p.id)}" aria-pressed="true"><img src="${thumbs.get(p.id) || ''}" alt="" loading="lazy" decoding="async">${p.kind === 'video' ? `<span class="pick-dur">${fmtSize(p.size || 0)}</span>` : ''}<span class="pick-dot">✓</span></button>`).join('');
   spSync();
 }
@@ -806,23 +806,42 @@ document.addEventListener('click', e => {
   const b = e.target.closest('#spBarWrap [data-sprun]'); if (b && !b.disabled) runSpace(spState.k, spState.list.filter(p => spState.chosen.has(p.id)), b.dataset.sprun === '1');
 });
 async function runSpace(k, list, strong) {
-  const d = SPACE[k];
+  const d = SPACE[k], LOT = 250, total = list.length;
   spState.busy = true; spSync();
-  const onProg = e => { if (e.detail.name !== 'space') return; const { done, total } = e.detail.data; $('#spBar').style.width = (done / total * 100) + '%'; $('#spTxt').textContent = `${done}/${total} préparé(s)…`; };
+  let base = 0;   // photos déjà traitées dans les lots précédents
+  const onProg = e => { if (e.detail.name !== 'space') return; const n = base + e.detail.data.done; $('#spBar').style.width = (n / total * 100) + '%'; $('#spTxt').textContent = `${n}/${total} préparé(s)…`; };
   window.addEventListener('tri-native', onProg);
   // on retient les choix faits sur chaque photo pour les remettre sur la nouvelle (même date)
   const carry = new Map(list.map(p => [p.date, { status: p.status, albums: p.albums.slice(), fav: p.fav, toVault: p.toVault }]));
+  let count = 0, saved = 0, light = 0, failed = 0, stop = '', err = '';
   try {
-    const r = await native(d.call, { ids: list.map(p => p.id.slice(3)), strong });
-    if (!r.done || !r.count) { toast(r.done ? 'Rien à gagner : les fichiers étaient déjà légers.' : 'Annulé : rien n’a changé.'); spState.busy = false; spSync(); return; }
-    stats.freed = (stats.freed || 0) + (r.saved || 0); stats.converted = (stats.converted || 0) + r.count; saveStats();
-    spState = null; show('home');
+    // par lots : iOS demande une confirmation par lot, et la mémoire du téléphone reste tranquille
+    for (; base < total; base += LOT) {
+      const lot = list.slice(base, base + LOT);
+      const r = await native(d.call, { ids: lot.map(p => p.id.slice(3)), strong });
+      // déjà légères : on les note pour ne plus les proposer (c'est ce qui bloquait le compteur)
+      for (const id of r.noGain || []) { const p = P.get('ph:' + id); if (p) { p.noGain = Object.assign({}, p.noGain, { [k]: 1 }); markDirty(p.id); } }
+      light += (r.noGain || []).length; failed += r.failed || 0;
+      if (!r.done) { stop = r.error ? 'err' : 'cancel'; err = r.error || ''; break; }
+      count += r.count || 0; saved += r.saved || 0;
+    }
+  } catch (e) { stop = 'err'; err = e.message || ''; }
+  finally { window.removeEventListener('tri-native', onProg); }
+  if (count) { stats.freed = (stats.freed || 0) + saved; stats.converted = (stats.converted || 0) + count; saveStats(); }
+  spState = null; show('home');
+  if (count) {
     await importNative({ quiet: true });
     for (const p of P.values()) { const c = carry.get(p.date); if (c && !p.status) { Object.assign(p, c, { albums: c.albums }); markDirty(p.id); } }
-    renderAll(); try { confetti(); } catch (e) {}
-    toast(`${plural(r.count, 'élément allégé', 'éléments allégés')} · ${fmtSize(r.saved || 0)} gagnés`, { ms: 5000 });
-  } catch (e) { toast(e.message || 'Conversion impossible'); if (spState) { spState.busy = false; spSync(); } }
-  finally { window.removeEventListener('tri-native', onProg); }
+    try { confetti(); } catch (e) {}
+  }
+  renderAll();
+  const parts = [];
+  if (count) parts.push(`${plural(count, 'élément allégé', 'éléments allégés')} · ${fmtSize(saved)} gagnés`);
+  if (light) parts.push(`${plural(light, 'était déjà léger', 'étaient déjà légers')} (laissés tels quels)`);
+  if (failed) parts.push(`${failed} pas disponible(s) (iCloud ?)`);
+  if (stop === 'cancel') parts.push('arrêté : tu as refusé la confirmation');
+  if (stop === 'err') parts.push(err ? 'erreur : ' + err : 'conversion interrompue');
+  toast(parts.join(' · ') || 'Rien n’a changé.', { ms: 7000 });
 }
 
 /* =========================================================

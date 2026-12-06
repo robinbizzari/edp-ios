@@ -20,13 +20,19 @@ extension PhotoLibrary {
         FileManager.default.temporaryDirectory.appendingPathComponent("tri-\(UUID().uuidString).\(ext)")
     }
 
+    /// Réponse « rien à gagner » d'une préparation (photo déjà en HEIC…) : notée comme déjà légère.
+    private static let noGainURL = URL(fileURLWithPath: "/tri-no-gain")
+
     private static func fileSize(_ url: URL) -> Int64 {
         Int64((try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
     }
 
-    /// Remplace chaque photo par son nouveau fichier. Répond (fait, nombre, octets gagnés).
-    private static func replace(_ items: [(PHAsset, URL)], _ done: @escaping (Bool, Int, Int64) -> Void) {
-        guard !items.isEmpty else { done(true, 0, 0); return }
+    /// Bilan d'un lot : fait (iOS a confirmé), nombre allégé, octets gagnés, photos déjà légères (à ne plus proposer), échecs.
+    struct Result { var ok = true; var count = 0; var saved: Int64 = 0; var noGain: [String] = []; var failed = 0; var error: String? }
+
+    /// Remplace chaque photo par son nouveau fichier.
+    private static func replace(_ items: [(PHAsset, URL)], _ base: Result, _ done: @escaping (Result) -> Void) {
+        guard !items.isEmpty else { DispatchQueue.main.async { done(base) }; return }
         let before = items.reduce(Int64(0)) { $0 + bytes($1.0) }
         let after = items.reduce(Int64(0)) { $0 + fileSize($1.1) }
         // albums de chaque photo, pour y remettre la nouvelle
@@ -40,7 +46,12 @@ extension PhotoLibrary {
         PHPhotoLibrary.shared().performChanges({
             for (index, (asset, file)) in items.enumerated() {
                 let request = PHAssetCreationRequest.forAsset()
-                request.addResource(with: asset.mediaType == .video ? .video : .photo, fileURL: file, options: nil)
+                let opts = PHAssetResourceCreationOptions()
+                // même nom qu'avant, avec la bonne extension (IMG_1234.JPG → IMG_1234.HEIC)
+                if let name = PHAssetResource.assetResources(for: asset).first?.originalFilename {
+                    opts.originalFilename = ((name as NSString).deletingPathExtension as NSString).appendingPathExtension(file.pathExtension.uppercased()) ?? name
+                }
+                request.addResource(with: asset.mediaType == .video ? .video : .photo, fileURL: file, options: opts)
                 request.creationDate = asset.creationDate
                 request.location = asset.location
                 request.isFavorite = asset.isFavorite
@@ -49,25 +60,31 @@ extension PhotoLibrary {
                 }
             }
             PHAssetChangeRequest.deleteAssets(items.map { $0.0 } as NSArray)
-        }, completionHandler: { ok, _ in
+        }, completionHandler: { ok, error in
             for (_, file) in items { try? FileManager.default.removeItem(at: file) }
-            DispatchQueue.main.async { done(ok, ok ? items.count : 0, ok ? max(0, before - after) : 0) }
+            var r = base
+            r.ok = ok
+            if ok { r.count = items.count; r.saved = max(0, before - after) }
+            else if let e = error as NSError?, !(e.domain == "PHPhotosErrorDomain" && e.code == 3072) { r.error = e.localizedDescription }   // 3072 = l'utilisateur a refusé
+            DispatchQueue.main.async { done(r) }
         })
     }
 
     /// Prépare les fichiers un par un (pour ne pas saturer la mémoire), puis remplace en une fois.
     private static func prepareEach(_ list: [PHAsset], progress: ((Int, Int) -> Void)?,
                                     make: @escaping (PHAsset, @escaping (URL?) -> Void) -> Void,
-                                    _ done: @escaping ([(PHAsset, URL)]) -> Void) {
+                                    _ done: @escaping ([(PHAsset, URL)], Result) -> Void) {
         var out: [(PHAsset, URL)] = []
+        var r = Result()
         func step(_ i: Int) {
-            guard i < list.count else { DispatchQueue.main.async { done(out) }; return }
+            guard i < list.count else { done(out, r); return }
             make(list[i]) { url in
-                if let url = url {
-                    // on ne garde que si c'est vraiment plus léger (10 % au moins)
+                if url == noGainURL { r.noGain.append(list[i].localIdentifier) }
+                else if let url = url {
+                    // on ne garde que si c'est vraiment plus léger (10 % au moins) ; sinon on le note pour ne plus le proposer
                     if Double(fileSize(url)) < Double(bytes(list[i])) * 0.9 { out.append((list[i], url)) }
-                    else { try? FileManager.default.removeItem(at: url) }
-                }
+                    else { try? FileManager.default.removeItem(at: url); r.noGain.append(list[i].localIdentifier) }
+                } else { r.failed += 1 }
                 DispatchQueue.main.async { progress?(i + 1, list.count) }
                 step(i + 1)
             }
@@ -85,7 +102,7 @@ extension PhotoLibrary {
 
     // MARK: Live Photos → photos fixes
 
-    static func liveToStill(_ ids: [String], progress: ((Int, Int) -> Void)?, _ done: @escaping (Bool, Int, Int64) -> Void) {
+    static func liveToStill(_ ids: [String], progress: ((Int, Int) -> Void)?, _ done: @escaping (Result) -> Void) {
         let list = assets(ids).filter { $0.mediaSubtypes.contains(.photoLive) }
         prepareEach(list, progress: progress, make: { asset, out in
             imageData(asset) { data, uti in
@@ -94,29 +111,32 @@ extension PhotoLibrary {
                 let url = tempFile(ext)
                 out((try? data.write(to: url)) != nil ? url : nil)
             }
-        }) { items in replace(items, done) }
+        }) { items, r in replace(items, r, done) }
     }
 
     // MARK: JPG / PNG → HEIC (même image, métadonnées gardées)
 
-    static func toHEIC(_ ids: [String], progress: ((Int, Int) -> Void)?, _ done: @escaping (Bool, Int, Int64) -> Void) {
+    static func toHEIC(_ ids: [String], progress: ((Int, Int) -> Void)?, _ done: @escaping (Result) -> Void) {
         let list = assets(ids).filter { $0.mediaType == .image && !$0.mediaSubtypes.contains(.photoLive) }
         prepareEach(list, progress: progress, make: { asset, out in
             imageData(asset) { data, uti in
-                guard let data = data, let uti = uti, let type = UTType(uti),
-                      type.conforms(to: .jpeg) || type.conforms(to: .png),
-                      let source = CGImageSourceCreateWithData(data as CFData, nil) else { out(nil); return }
-                let url = tempFile("heic")
-                guard let dest = CGImageDestinationCreateWithURL(url as CFURL, UTType.heic.identifier as CFString, 1, nil) else { out(nil); return }
-                CGImageDestinationAddImageFromSource(dest, source, 0, [kCGImageDestinationLossyCompressionQuality: 0.85] as CFDictionary)
-                out(CGImageDestinationFinalize(dest) ? url : nil)
+                DispatchQueue.global(qos: .userInitiated).async {
+                    guard let data = data, let uti = uti, let type = UTType(uti),
+                          let source = CGImageSourceCreateWithData(data as CFData, nil) else { out(nil); return }
+                    // déjà en HEIC : rien à faire, on ne la proposera plus
+                    guard type.conforms(to: .jpeg) || type.conforms(to: .png) else { out(noGainURL); return }
+                    let url = tempFile("heic")
+                    guard let dest = CGImageDestinationCreateWithURL(url as CFURL, UTType.heic.identifier as CFString, 1, nil) else { out(nil); return }
+                    CGImageDestinationAddImageFromSource(dest, source, 0, [kCGImageDestinationLossyCompressionQuality: 0.8] as CFDictionary)
+                    out(CGImageDestinationFinalize(dest) ? url : nil)
+                }
             }
-        }) { items in replace(items, done) }
+        }) { items, r in replace(items, r, done) }
     }
 
     // MARK: Vidéos compressées (HEVC 1080p, ou 720p pour « forte »)
 
-    static func compressVideos(_ ids: [String], strong: Bool, progress: ((Int, Int) -> Void)?, _ done: @escaping (Bool, Int, Int64) -> Void) {
+    static func compressVideos(_ ids: [String], strong: Bool, progress: ((Int, Int) -> Void)?, _ done: @escaping (Result) -> Void) {
         let list = assets(ids).filter { $0.mediaType == .video }
         prepareEach(list, progress: progress, make: { asset, out in
             let options = PHVideoRequestOptions()
@@ -134,6 +154,6 @@ extension PhotoLibrary {
                     out(session.status == .completed ? url : nil)
                 }
             }
-        }) { items in replace(items, done) }
+        }) { items, r in replace(items, r, done) }
     }
 }
