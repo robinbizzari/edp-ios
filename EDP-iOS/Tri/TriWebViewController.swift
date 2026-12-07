@@ -143,15 +143,26 @@ final class TriWebViewController: UIViewController, WKScriptMessageHandler, WKNa
             catch { reply(false, "Impossible de préparer le fichier.") }
 
         // Gagner de la place : chaque fonction recrée les photos et supprime les originales (une confirmation iOS)
-        case "photos.liveToStill", "photos.toHEIC", "photos.compressVideos":
-            let progress: (Int, Int) -> Void = { [weak self] d, t in self?.emit("space", ["done": d, "total": t]) }
-            let finish: (PhotoLibrary.Result) -> Void = { r in
-                reply(true, ["done": r.ok, "count": r.count, "saved": r.saved, "noGain": r.noGain, "failed": r.failed, "error": r.error ?? ""])
+        // Gagner de la place : petits lots (copies créées tout de suite), puis une seule confirmation pour les originaux
+        case "space.lot":
+            let mode = payload["mode"] as? String ?? "jpg"
+            PhotoLibrary.convertLot(mode: mode, ids: Array(ids.prefix(40)), strong: (payload["strong"] as? Bool) ?? false,
+                                    progress: { [weak self] d in self?.emit("space", ["done": d]) }) { r in
+                reply(true, ["created": r.created, "saved": r.saved, "noGain": r.noGain, "failed": r.failed, "error": r.error ?? "",
+                             "pending": PhotoLibrary.pendingInfo()])
             }
-            let list = Array(ids.prefix(300))   // l'appli envoie des lots de 300 (une confirmation iOS par lot)
-            if type == "photos.liveToStill" { PhotoLibrary.liveToStill(list, progress: progress, finish) }
-            else if type == "photos.toHEIC" { PhotoLibrary.toHEIC(list, progress: progress, finish) }
-            else { PhotoLibrary.compressVideos(list, strong: (payload["strong"] as? Bool) ?? false, progress: progress, finish) }
+        case "space.pending":
+            reply(true, PhotoLibrary.pendingInfo())
+        case "space.finish":
+            PhotoLibrary.finishPending { ok, count, saved, err in
+                reply(true, ["done": ok, "count": count, "saved": saved, "error": err ?? ""])
+            }
+        case "space.undo":
+            PhotoLibrary.undoPending { ok in reply(true, ["done": ok]) }
+        case "keepAwake":
+            // pendant un long travail, l'écran ne se met pas en veille (sinon iOS met Tri en pause)
+            UIApplication.shared.isIdleTimerDisabled = (payload["on"] as? Bool) ?? false
+            reply(true, [String: Any]())
 
         case "photos.faces":
             Faces.quality(Array(ids.prefix(60))) { items in reply(true, ["items": items]) }
@@ -216,6 +227,12 @@ final class TriWebViewController: UIViewController, WKScriptMessageHandler, WKNa
 
     // MARK: Navigation
 
+    /// La page a été arrêtée par iOS (trop de mémoire) : on la recharge, le travail natif déjà fait est gardé.
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        UIApplication.shared.isIdleTimerDisabled = false
+        webView.load(URLRequest(url: URL(string: "tri://app/index.html")!))
+    }
+
     func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction,
                  decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
         guard let url = navigationAction.request.url else { decisionHandler(.allow); return }
@@ -229,10 +246,6 @@ final class TriWebViewController: UIViewController, WKScriptMessageHandler, WKNa
                  for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
         if let url = navigationAction.request.url, url.scheme != "tri", url.scheme != "blob" { UIApplication.shared.open(url) }
         return nil
-    }
-
-    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
-        webView.reload()
     }
 
     func webView(_ webView: WKWebView, runJavaScriptAlertPanelWithMessage message: String,

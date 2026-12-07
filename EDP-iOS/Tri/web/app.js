@@ -459,9 +459,9 @@ const BASE = {
   fav:    { label: 'Favoris', filter: p => p.fav, review: true },
   kept:   { label: 'Gardées', filter: p => p.status === 'keep', review: true },
   otd:    { label: 'Ce jour-là', filter: p => isOtd(p), order: 'date-asc', review: true },
-  live:   { label: 'Live Photos', filter: p => p.live && p.status !== 'trash' && !(p.noGain || {}).live, order: 'size', review: true },
-  jpg:    { label: 'Photos JPG et PNG', filter: p => isJpg(p) && !(p.noGain || {}).jpg, order: 'size', review: true },
-  bigvid: { label: 'Vidéos à compresser', filter: p => p.kind === 'video' && p.status !== 'trash' && (p.size || 0) > 20e6 && !(p.noGain || {}).bigvid, order: 'size', review: true },
+  live:   { label: 'Live Photos', filter: p => p.live && p.status !== 'trash' && !(p.noGain || {}).live && !spFailed(p, 'live'), order: 'size', review: true },
+  jpg:    { label: 'Photos JPG et PNG', filter: p => isJpg(p) && !(p.noGain || {}).jpg && !spFailed(p, 'jpg'), order: 'size', review: true },
+  bigvid: { label: 'Vidéos à compresser', filter: p => p.kind === 'video' && p.status !== 'trash' && (p.size || 0) > 20e6 && !(p.noGain || {}).bigvid && !spFailed(p, 'bigvid'), order: 'size', review: true },
   vault:  { label: 'Pour le coffre', filter: p => p.toVault, review: true },
   oldshot: { label: "Captures d'écran de plus de 6 mois", filter: p => TASTE.oldshot.is(p) && p.status !== 'trash', order: 'date-asc', review: true },
   msg:    { label: 'Photos reçues', filter: p => TASTE.msg.is(p) && p.status !== 'trash', review: true },
@@ -674,6 +674,7 @@ function streakInfo() {
   return { streak: n, today: stats.days[dayKey()] || 0 };
 }
 function renderHome() {
+  if (NATIVE) renderPending();
   const has = P.size > 0;
   $('#homeContent').classList.toggle('hidden', !has);
   if (!importing) $('#importCard').classList.toggle('hidden', has);
@@ -785,7 +786,7 @@ function renderSpaceView() {
   if (!spState) { show('home'); return; }
   const { k, list } = spState, d = SPACE[k];
   $('#spHead').innerHTML = `<h2>${d.title}</h2><p>${SPACE_SHORT[k]}</p>
-    <details><summary>En savoir plus</summary><p>${d.how}</p><p>iOS te demandera de confirmer (une fois par lot de 250). Les originaux iront dans « Supprimés récemment » : 30 jours pour changer d’avis, et la place est vraiment libérée quand ce dossier est vidé.</p></details>`;
+    <details><summary>En savoir plus</summary><p>${d.how}</p><p>Tri crée les versions légères petit à petit (tu peux arrêter quand tu veux, rien n’est perdu), puis iOS te demande <b>une seule</b> confirmation à la fin. Garde Tri ouvert pendant ce temps. Les originaux iront dans « Supprimés récemment » : 30 jours pour changer d’avis, et la place est vraiment libérée quand ce dossier est vidé.</p></details>`;
   $('#spGrid').innerHTML = list.map(p => `<button class="tile pick on" data-pk="${esc(p.id)}" aria-pressed="true"><img src="${thumbs.get(p.id) || ''}" alt="" loading="lazy" decoding="async">${p.kind === 'video' ? `<span class="pick-dur">${fmtSize(p.size || 0)}</span>` : ''}<span class="pick-dot">✓</span></button>`).join('');
   spSync();
 }
@@ -794,7 +795,7 @@ function spSync() {
   const sel = list.filter(p => chosen.has(p.id)), n = sel.length, g = sel.reduce((t, p) => t + d.est(p), 0);
   $('#spSel').innerHTML = `<span><b>${n}</b> sur ${list.length} · <b>~${fmtSize(g)}</b> à gagner</span><button id="spAll">${n === list.length ? 'Tout décocher' : 'Tout cocher'}</button>`;
   const noun = k === 'bigvid' ? plural(n, 'vidéo') : plural(n, 'photo');
-  $('#spBarWrap').innerHTML = spState.busy ? `<div class="sp-prog"><div class="progress ok"><div id="spBar"></div></div><div class="muted small" id="spTxt">Préparation…</div></div>`
+  $('#spBarWrap').innerHTML = spState.busy ? `<div class="sp-prog"><div class="progress ok"><div id="spBar"></div></div><div class="row" style="align-items:center;gap:10px"><div class="muted small grow" id="spTxt">Préparation…</div><button class="btn ghost sm" id="spStop">${spState.stop ? 'Arrêt…' : 'Arrêter'}</button></div></div>`
     : k === 'bigvid' ? `<div class="sp-two"><button class="btn" data-sprun="0" ${n ? '' : 'disabled'}>Compresser ${noun}<small>Normale · conseillée</small></button><button class="btn secondary" data-sprun="1" ${n ? '' : 'disabled'}>Plus léger<small>Un peu moins net</small></button></div>`
     : `<button class="btn block" data-sprun="0" ${n ? '' : 'disabled'}>${k === 'live' ? 'Alléger' : 'Convertir'} ${noun}</button>`;
 }
@@ -803,46 +804,94 @@ document.addEventListener('click', e => {
   const t = e.target.closest('[data-pk]');
   if (t) { const id = t.dataset.pk, on = !spState.chosen.has(id); on ? spState.chosen.add(id) : spState.chosen.delete(id); t.classList.toggle('on', on); t.setAttribute('aria-pressed', on); t.querySelector('.pick-dot').textContent = on ? '✓' : ''; spSync(); return; }
   if (e.target.closest('#spAll')) { const all = spState.chosen.size !== spState.list.length; spState.list.forEach(p => all ? spState.chosen.add(p.id) : spState.chosen.delete(p.id)); $$('#spGrid .pick').forEach(x => { x.classList.toggle('on', all); x.setAttribute('aria-pressed', all); x.querySelector('.pick-dot').textContent = all ? '✓' : ''; }); spSync(); return; }
+  if (e.target.closest('#spStop')) { spState.stop = true; $('#spStop').textContent = 'Arrêt…'; return; }
   const b = e.target.closest('#spBarWrap [data-sprun]'); if (b && !b.disabled) runSpace(spState.k, spState.list.filter(p => spState.chosen.has(p.id)), b.dataset.sprun === '1');
 });
+const spFailed = (p, k) => ((p.spFail || {})[k] || 0) > Date.now() - 7 * 864e5;
+const fmtLeft = ms => { const m = Math.round(ms / 60000); return m < 1 ? 'moins d’une minute' : m < 60 ? `environ ${m} min` : `environ ${Math.floor(m / 60)} h ${String(m % 60).padStart(2, '0')}`; };
+/* Gagner de la place, pensé pour des milliers de photos :
+   petits lots → le téléphone crée tout de suite les versions légères (sans confirmation, rien n'est perdu si on s'arrête),
+   puis UNE seule confirmation iOS supprime tous les originaux. */
 async function runSpace(k, list, strong) {
-  const d = SPACE[k], LOT = 250, total = list.length;
-  spState.busy = true; spSync();
-  let base = 0;   // photos déjà traitées dans les lots précédents
-  const onProg = e => { if (e.detail.name !== 'space') return; const n = base + e.detail.data.done; $('#spBar').style.width = (n / total * 100) + '%'; $('#spTxt').textContent = `${n}/${total} préparé(s)…`; };
+  const LOT = 20, total = list.length, t0 = Date.now();
+  spState.busy = true; spState.stop = false; spSync();
+  let base = 0;
+  const show1 = n => {
+    const el = $('#spTxt'); if (!el) return;
+    $('#spBar').style.width = (n / total * 100) + '%';
+    const left = n > 3 ? ` · ${fmtLeft((Date.now() - t0) / n * (total - n))}` : '';
+    el.textContent = `${n}/${total} prêt(s)${left} · garde Tri ouvert`;
+  };
+  const onProg = e => { if (e.detail.name === 'space') show1(base + e.detail.data.done); };
   window.addEventListener('tri-native', onProg);
+  native('keepAwake', { on: true }).catch(() => {});
   // on retient les choix faits sur chaque photo pour les remettre sur la nouvelle (même date)
   const carry = new Map(list.map(p => [p.date, { status: p.status, albums: p.albums.slice(), fav: p.fav, toVault: p.toVault }]));
-  let count = 0, saved = 0, light = 0, failed = 0, stop = '', err = '';
+  try { localStorage.setItem('tri.spCarry', JSON.stringify([...carry])); } catch (e) {}
+  let light = 0, failed = 0, err = '', errRow = 0;
   try {
-    // par lots : iOS demande une confirmation par lot, et la mémoire du téléphone reste tranquille
-    for (; base < total; base += LOT) {
+    for (; base < total && !spState.stop; base += LOT) {
       const lot = list.slice(base, base + LOT);
-      const r = await native(d.call, { ids: lot.map(p => p.id.slice(3)), strong });
-      // déjà légères : on les note pour ne plus les proposer (c'est ce qui bloquait le compteur)
+      let r;
+      try { r = await native('space.lot', { mode: k, ids: lot.map(p => p.id.slice(3)), strong }); }
+      catch (e) { r = { error: e.message || 'erreur', failed: [] }; }
+      // déjà légères : on ne les propose plus ; pas récupérables (iCloud…) : on réessaiera dans une semaine
       for (const id of r.noGain || []) { const p = P.get('ph:' + id); if (p) { p.noGain = Object.assign({}, p.noGain, { [k]: 1 }); markDirty(p.id); } }
-      light += (r.noGain || []).length; failed += r.failed || 0;
-      if (!r.done) { stop = r.error ? 'err' : 'cancel'; err = r.error || ''; break; }
-      count += r.count || 0; saved += r.saved || 0;
+      for (const id of r.failed || []) { const p = P.get('ph:' + id); if (p) { p.spFail = Object.assign({}, p.spFail, { [k]: Date.now() }); markDirty(p.id); } }
+      light += (r.noGain || []).length; failed += (r.failed || []).length;
+      // un lot refusé par Photos ne bloque pas les autres ; 3 refus de suite = on s'arrête
+      if (r.error) { err = r.error; if (++errRow >= 3) break; } else { errRow = 0; err = ''; }
+      show1(Math.min(total, base + LOT));
     }
-  } catch (e) { stop = 'err'; err = e.message || ''; }
-  finally { window.removeEventListener('tri-native', onProg); }
-  if (count) { stats.freed = (stats.freed || 0) + saved; stats.converted = (stats.converted || 0) + count; saveStats(); }
-  spState = null; show('home');
-  if (count) {
-    await importNative({ quiet: true });
-    for (const p of P.values()) { const c = carry.get(p.date); if (c && !p.status) { Object.assign(p, c, { albums: c.albums }); markDirty(p.id); } }
-    try { confetti(); } catch (e) {}
+  } finally {
+    window.removeEventListener('tri-native', onProg);
+    native('keepAwake', { on: false }).catch(() => {});
   }
-  renderAll();
-  const parts = [];
-  if (count) parts.push(`${plural(count, 'élément allégé', 'éléments allégés')} · ${fmtSize(saved)} gagnés`);
-  if (light) parts.push(`${plural(light, 'était déjà léger', 'étaient déjà légers')} (laissés tels quels)`);
-  if (failed) parts.push(`${failed} pas disponible(s) (iCloud ?)`);
-  if (stop === 'cancel') parts.push('arrêté : tu as refusé la confirmation');
-  if (stop === 'err') parts.push(err ? 'erreur : ' + err : 'conversion interrompue');
-  toast(parts.join(' · ') || 'Rien n’a changé.', { ms: 7000 });
+  spState = null; show('home');
+  const notes = [];
+  if (light) notes.push(`${plural(light, 'était déjà léger', 'étaient déjà légers')}`);
+  if (failed) notes.push(`${failed} pas disponible(s) pour l’instant (iCloud ?)`);
+  if (err) notes.push('arrêt : ' + err);
+  await spFinish(notes);
 }
+
+/* Supprime les originaux déjà copiés (une seule confirmation iOS), puis met la galerie à jour. */
+async function spFinish(notes = []) {
+  let pend = { count: 0 };
+  try { pend = await native('space.pending'); } catch (e) {}
+  if (!pend.count) { renderAll(); toast(notes.length ? notes.join(' · ') : 'Rien n’a changé.', { ms: 7000 }); renderPending(); return; }
+  let r = {};
+  try { r = await native('space.finish'); } catch (e) { r = { done: false, error: e.message }; }
+  if (r.done) {
+    stats.freed = (stats.freed || 0) + (r.saved || 0); stats.converted = (stats.converted || 0) + (r.count || 0); saveStats();
+    await importNative({ quiet: true });
+    let carry = new Map(); try { carry = new Map(JSON.parse(localStorage.getItem('tri.spCarry') || '[]')); } catch (e) {}
+    for (const p of P.values()) { const c = carry.get(p.date); if (c && !p.status) { Object.assign(p, c, { albums: c.albums }); markDirty(p.id); } }
+    try { localStorage.removeItem('tri.spCarry'); } catch (e) {}
+    renderAll(); try { confetti(); } catch (e) {}
+    toast([`${plural(r.count, 'élément allégé', 'éléments allégés')} · ${fmtSize(r.saved || 0)} gagnés`, ...notes].join(' · '), { ms: 7000 });
+  } else {
+    renderAll();
+    toast([r.error ? 'Suppression des originaux impossible : ' + r.error : 'Les versions légères sont prêtes, les originaux sont gardés pour l’instant', ...notes].join(' · '), { ms: 7000 });
+  }
+  renderPending();
+}
+
+/* Carte d'accueil : un allègement interrompu ou dont la confirmation a été refusée. */
+async function renderPending() {
+  const el = $('#pendCard'); if (!el || !NATIVE) return;
+  let pend = { count: 0 }; try { pend = await native('space.pending'); } catch (e) {}
+  el.innerHTML = pend.count ? `<div class="taste"><div class="taste-k">Allègement à finir</div>
+    <p><b>${plural(pend.count, 'version légère', 'versions légères')}</b> ${pend.count > 1 ? 'sont prêtes' : 'est prête'} (~${fmtSize(pend.saved || 0)} à gagner). Il reste à supprimer les originaux : iOS te demandera une confirmation.</p>
+    <div class="row"><button class="btn sm grow" id="pendGo">Supprimer les originaux</button><button class="btn secondary sm" id="pendUndo">Annuler</button></div></div>` : '';
+}
+document.addEventListener('click', async e => {
+  if (e.target.closest('#pendGo')) { spFinish(); return; }
+  if (e.target.closest('#pendUndo')) confirmSheet('Annuler l’allègement ?', 'Les versions légères sont retirées de Photos et tes originaux restent comme avant.', 'Annuler l’allègement', async () => {
+    let r = {}; try { r = await native('space.undo'); } catch (e) {}
+    toast(r.done ? 'Allègement annulé : tes originaux sont intacts' : 'Rien n’a été retiré'); renderPending();
+  });
+});
 
 /* =========================================================
    Objectif du jour et statistiques
