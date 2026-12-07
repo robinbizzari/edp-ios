@@ -726,7 +726,7 @@ function renderHome() {
     { k: 'dark', l: 'Trop sombres', list: todoOf(isDark) },
     { k: 'bright', l: 'Surexposées', list: todoOf(isBright) },
     { k: 'videos', l: 'Vidéos', list: todoOf(BASE.videos.filter) },
-    { k: 'heavy', l: 'Les plus lourdes', list: all.filter(BASE.heavy.filter).sort((a, b) => b.size - a.size), size: true },
+    { k: 'heavy', l: 'Les plus lourdes', list: todoOf(BASE.heavy.filter).sort((a, b) => b.size - a.size), size: true },
     { k: 'later', l: 'Plus tard', list: all.filter(BASE.later.filter) },
   ].map(r => { const ids = r.ids || r.list.map(p => p.id); return { ...r, ids, n: r.n ?? ids.length, bytes: ids.reduce((t, id) => t + ((P.get(id) || {}).size || 0), 0) }; });
   const full = rows.filter(r => r.n), empty = rows.filter(r => !r.n);
@@ -1027,7 +1027,9 @@ function renderPileHeader() {
   const todo = list.filter(p => !decided(p)).length, tr = list.filter(p => p.status === 'trash');
   $('#pileSub').textContent = `${plural(list.length, 'élément')} · ${todo} à trier` + (tr.length ? ` · ${tr.length} jetée(s), ${fmtSize(tr.reduce((s, p) => s + p.size, 0))}` : '');
   const btns = [];
-  btns.push(`<button class="btn sm" data-pact="swipe" ${def.review ? (list.length ? '' : 'disabled') : (todo ? '' : 'disabled')}>Trier au swipe</button>`);
+  const browse = browsePile(pileKey);
+  btns.push(`<button class="btn sm" data-pact="swipe" ${(browse ? list.length : todo) ? '' : 'disabled'}>Trier au swipe</button>`);
+  if (!browse && list.length > todo) btns.push(`<button class="btn secondary sm" data-pact="again">Retrier les ${list.length - todo} déjà triées</button>`);
   if (def.burst) btns.push(`<button class="btn danger sm" data-pact="burst" ${todo ? '' : 'disabled'}>Tout jeter (${todo})</button>`);
   if (def.album || def.key === 'fav' || def.key === 'kept') {
     btns.push(`<button class="btn secondary sm" data-pact="share">Enregistrer / partager</button>`);
@@ -1051,7 +1053,8 @@ $('#pileActions').addEventListener('click', e => {
   const b = e.target.closest('[data-pact]'); if (!b) return;
   const { def, list } = pileList();
   const a = b.dataset.pact;
-  if (a === 'swipe') startSwipe(pileKey);
+  if (a === 'swipe') startSwipe(pileKey, null, false);
+  if (a === 'again') startSwipe(pileKey, null, true);
   if (a === 'burst') {
     const ids = list.filter(p => !decided(p)).map(p => p.id);
     decide(ids, ACT.trash, { label: 'Tout jeter' });
@@ -1067,13 +1070,16 @@ $('#pileActions').addEventListener('click', e => {
    Tri au swipe
    ========================================================= */
 const sw = { key: 'todo', ord: null, queue: [], idx: 0, built: false, pushed: new Set(), startTrash: 0 };
-function startSwipe(key, ord) {
+// Une photo triée (gardée ou jetée) ne revient plus, sauf si on demande exprès à retrier.
+// « Gardées », « Favoris » et les albums servent à revoir : on y voit tout.
+const browsePile = key => key === 'kept' || key === 'fav' || key.startsWith('a:');
+function startSwipe(key, ord, again = sw.key === key && sw.again) {
   const def = pileDef(key);
   let list = pileItems(def);
-  if (!def.review) list = list.filter(p => !decided(p));
+  if (!again && !browsePile(key)) list = list.filter(p => !decided(p));
   sortList(list, ord || def.order || 'date-desc');
   if (!def.review) { const later = list.filter(p => p.status === 'later'); list = list.filter(p => p.status !== 'later').concat(later); }
-  Object.assign(sw, { key, ord: ord || null, queue: list.map(p => p.id), idx: 0, built: true, pushed: new Set() });
+  Object.assign(sw, { key, again, ord: ord || null, queue: list.map(p => p.id), idx: 0, built: true, pushed: new Set() });
   if (currentView !== 'swipe') show('swipe'); else drawSwipe();
 }
 function enterSwipe() { if (!sw.built) { startSwipe('todo'); return; } drawSwipe(); renderAlbumBar(); }
