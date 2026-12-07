@@ -458,7 +458,7 @@ const BASE = {
   later:  { label: 'Plus tard', filter: p => p.status === 'later', review: true },
   fav:    { label: 'Favoris', filter: p => p.fav, review: true },
   kept:   { label: 'Gardées', filter: p => p.status === 'keep', review: true },
-  otd:    { label: 'Ce jour-là', filter: p => isOtd(p), order: 'date-asc', review: true },
+  otd:    { label: 'Ce jour-là', filter: p => isOtd(p), order: 'date-asc' },
   live:   { label: 'Live Photos', filter: p => p.live && p.status !== 'trash' && !(p.noGain || {}).live && !spFailed(p, 'live'), order: 'size', review: true },
   jpg:    { label: 'Photos JPG et PNG', filter: p => isJpg(p) && !(p.noGain || {}).jpg && !spFailed(p, 'jpg'), order: 'size', review: true },
   bigvid: { label: 'Vidéos à compresser', filter: p => p.kind === 'video' && p.status !== 'trash' && (p.size || 0) > 20e6 && !(p.noGain || {}).bigvid && !spFailed(p, 'bigvid'), order: 'size', review: true },
@@ -499,7 +499,7 @@ function suggestion() {
   return null;
 }
 // « Ce jour-là » : même jour et même mois, les années d'avant
-function isOtd(p, now = new Date()) { const d = new Date(p.date); return d.getDate() === now.getDate() && d.getMonth() === now.getMonth() && d.getFullYear() < now.getFullYear() && p.status !== 'trash'; }
+function isOtd(p, now = new Date()) { const d = new Date(p.date); return d.getDate() === now.getDate() && d.getMonth() === now.getMonth() && d.getFullYear() < now.getFullYear() && !decided(p); }
 const isJpg = p => p.kind === 'image' && !p.live && p.status !== 'trash' && /\.(jpe?g|png)$/i.test(p.name || '');
 function pileDef(key) {
   if (key.startsWith('m:')) { const k = key.slice(2); return { key, label: monthLabel(k), filter: p => monthKey(p.date) === k, order: 'date-asc', month: k }; }
