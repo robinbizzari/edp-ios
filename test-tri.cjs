@@ -1,10 +1,10 @@
-﻿const fs=require('node:fs'),vm=require('node:vm'),assert=require('node:assert/strict');
+const fs=require('node:fs'),vm=require('node:vm'),assert=require('node:assert/strict');
 const s=fs.readFileSync('EDP-iOS/Tri/web/app.js','utf8');
 const code=s.slice(s.indexOf('let spLock='),s.indexOf('function spReport('))+s.slice(s.indexOf('async function spFinish('),s.indexOf('async function renderPending('));
 async function simulate(n,mode='ok',kind='jpg'){
  const data=new Map(),storage=new Map(),state={},P=new Map();
  let calls=0,j,awake=false,del=0;
- const ctx={importing:false,document:{hidden:false},window:{addEventListener(){},removeEventListener(){}},spState:state,isPh:id=>id.startsWith('ph:'),spSync(){},$:()=>null,fmtLeft:()=>'',fmtSize:String,P,show(){},renderPending(){},spReport(x){j=x},sleep:async()=>{},markDirty(){},stats:{},saveStats(){},closeSheet(){},openSheet(){},renderAll(){},rebuild(){},esc:String,strip:x=>x,importNative:async()=>{},
+ const ctx={importing:false,document:{hidden:false},window:{addEventListener(){},removeEventListener(){}},spState:state,isPh:id=>id.startsWith('ph:'),spSync(){},MorphingProgressButton(){},$:()=>null,fmtLeft:()=>'',fmtSize:String,P,show(){},renderPending(){},spReport(x){j=x},sleep:async()=>{},markDirty(){},stats:{},saveStats(){},closeSheet(){},openSheet(){},renderAll(){},rebuild(){},esc:String,strip:x=>x,importNative:async()=>{},
  DB:{ok:()=>true,put:async(t,x)=>{if(t==='kv')data.set(x.k,structuredClone(x))},get:async(t,k)=>data.get(k),del:async()=>{}},
  localStorage:{getItem:k=>storage.get(k),setItem(k,v){if(mode==='full')throw Error('journal');storage.set(k,v)}},
  async native(t,p){

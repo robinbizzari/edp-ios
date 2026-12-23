@@ -1,4 +1,4 @@
-﻿const fs=require('node:fs'),assert=require('node:assert/strict'),{JSDOM}=require('jsdom'),{indexedDB}=require('fake-indexeddb');
+const fs=require('node:fs'),assert=require('node:assert/strict'),{JSDOM}=require('jsdom'),{indexedDB}=require('fake-indexeddb');
 const file=name=>fs.readFileSync('EDP-iOS/Tri/web/'+name,'utf8');
 const dom=new JSDOM(file('index.html'),{url:'https://tri.test/',runScripts:'outside-only',pretendToBeVisual:true});
 const w=dom.window,d=w.document,$=sel=>d.querySelector(sel);
@@ -30,7 +30,7 @@ w.HTMLCanvasElement.prototype.getContext=()=>({});w.eval(file('app.js').replace(
  $('[data-retry]').click();assert.equal(d.querySelectorAll('[data-pk]').length,1);
  a.show('home');await wait(()=>$('[data-finish]'));
  $('#spHistory').click();$('[data-report]').click();assert.match($('#sheet').textContent,/1 échecs/);
- a.closeSheet();$('[data-finish]').click();$('#cfOk').click();await wait(()=>$('#sheet').textContent.includes('non confirmée'));
+ a.closeSheet();$('[data-finish]').click();$('#cfOk').click();assert.ok($('[data-armed]'));$('[data-armed]').click();await wait(()=>$('#sheet').textContent.includes('non confirmée'));
  assert.equal(a.P.size,121);a.closeSheet();a.renderAlbumBar();a.renderTrash();await a.renderVault();
  assert.deepEqual(errors,[]);console.log('UI OK');w.close();
 })().catch(e=>{console.error(e,errors);w.close();process.exitCode=1});

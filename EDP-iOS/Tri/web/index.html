@@ -107,7 +107,10 @@
     <!-- PILE (grille) -->
     <section class="view" id="v-pile">
       <div class="card" style="padding:14px">
-        <div class="row nowrap"><div class="grow"><div class="muted small" id="pileSub"></div></div></div>
+        <div class="pile-tools"><div class="muted small" id="pileSub"></div>
+        <div class="tri-search" id="pileSearch"><button aria-label="Rechercher dans cette grille" aria-expanded="false" aria-controls="pileQuery"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg></button>
+        <input id="pileQuery" type="search" tabindex="-1" aria-label="Nom de fichier ou date" placeholder="Nom ou date" autocapitalize="off" autocomplete="off">
+        <button data-clear tabindex="-1" aria-label="Effacer et fermer">×</button></div></div>
         <div class="row" style="margin-top:10px" id="pileActions"></div>
       </div>
       <div class="chips hidden" id="pileChips"></div>

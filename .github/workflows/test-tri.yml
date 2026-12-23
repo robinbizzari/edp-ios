@@ -1,4 +1,4 @@
-﻿name: Vérification Tri iOS
+name: Vérification Tri iOS
 on:
   push:
     branches: [test/tri-optimisation]
@@ -6,7 +6,7 @@ permissions:
   contents: read
 jobs:
   tri:
-    runs-on: macos-latest
+    runs-on: macos-15
     timeout-minutes: 35
     steps:
       - uses: actions/checkout@v4
@@ -26,7 +26,7 @@ jobs:
         run: |
           brew install xcodegen
           xcodegen generate
-          xcodebuild -project EDP.xcodeproj -scheme Tri -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CURRENT_PROJECT_VERSION="$GITHUB_RUN_NUMBER" build
+          xcodebuild -project EDP.xcodeproj -scheme Tri -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO MARKETING_VERSION="1.1.$GITHUB_RUN_NUMBER" CURRENT_PROJECT_VERSION="$((1000+GITHUB_RUN_NUMBER))" build
           mkdir Payload
           cp -R build/Build/Products/Release-iphoneos/Tri.app Payload/
           test -s Payload/Tri.app/web/app.js
