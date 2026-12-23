@@ -75,6 +75,20 @@ const DB = (() => {
     }),
     ok: () => !!db,
     get: (store,k) => reqP(db.transaction(store).objectStore(store).get(k)),
+    settings: () => new Promise((resolve,reject)=>{
+      const rows=[],request=db.transaction('kv').objectStore('kv').openKeyCursor();
+      request.onerror=()=>reject(request.error);
+      request.onsuccess=()=>{
+        const c=request.result;
+        if(!c){resolve(rows);return}
+        if(!/^(lot-|plan-)/.test(c.key)){
+          const get=c.source.get(c.key);
+          get.onsuccess=()=>{if(get.result)rows.push(get.result)};
+          get.onerror=()=>reject(get.error);
+        }
+        c.continue();
+      };
+    }),
     all: store => db ? reqP(db.transaction(store).objectStore(store).getAll()) : Promise.resolve([]),
     put: (store, items) => tx([store], t => { const s = t.objectStore(store); [].concat(items).forEach(i => s.put(i)); }),
     del: (store, keys) => tx([store], t => { const s = t.objectStore(store); [].concat(keys).forEach(k => s.delete(k)); }),
@@ -384,42 +398,105 @@ function rebuild() {
   order = [...P.values()].sort((a, b) => b.date - a.date).map(p => p.id);
   computeGroups();
 }
-function computeGroups() {
+// Split the visual fingerprint into four blocks. A match at distance t
+// has at least one block with at most floor(t/4) differences.
+async function nearbyImages(imgs,threshold,windowMs,join,current){
+  const n=imgs.length,seen=new Int32Array(n),representatives=new Map();
+  const maps=Array.from({length:4},()=>new Map());
+  const masks=[0],radius=Math.floor(threshold/4);
+  if(radius>=1)for(let i=0;i<16;i++){
+    masks.push(1<<i);
+    if(radius>=2)for(let j=0;j<i;j++)masks.push((1<<i)|(1<<j));
+  }
+  const unique=[],burst=new Map(),useIndex=radius<=2&&n>500;
+  const distance=(a,b)=>pop32(a.h1^b.h1)+pop32(a.h2^b.h2);
+  let start=performance.now(),first=0;
+  for(let i=0;i<n;i++){
+    if(i%16===0&&performance.now()-start>7){
+      await sleep(0);if(!current())return false;start=performance.now();
+    }
+    const a=imgs[i];
+    if(!Number.isFinite(a.h1)||!Number.isFinite(a.h2))continue;
+    const key=a.h1+','+a.h2;
+    if(representatives.has(key))join(i,representatives.get(key));
+    else{
+      representatives.set(key,i);
+      if(useIndex){
+        const bits=[a.h1&65535,a.h1>>>16,a.h2&65535,a.h2>>>16];
+        for(let part=0;part<4;part++){
+          const map=maps[part],word=bits[part];
+          for(const mask of masks){
+            const bucket=map.get(word^mask);
+            if(!bucket)continue;
+            for(const j of bucket){
+              if(seen[j]===i+1)continue;
+              seen[j]=i+1;
+              if(distance(a,imgs[j])<=threshold)join(i,j);
+            }
+          }
+          if(!map.has(word))map.set(word,[]);
+          map.get(word).push(i);
+        }
+      }else for(const j of unique)if(distance(a,imgs[j])<=threshold)join(i,j);
+      unique.push(i);
+    }
+    // Images arrive newest first. Only the last occurrence of a hash
+    // matters inside the moving burst window.
+    if(windowMs>0&&a.dateExif){
+      while(first<i&&imgs[first].date-a.date>windowMs){
+        const b=imgs[first],k=b.h1+','+b.h2;
+        if(burst.get(k)===first)burst.delete(k);
+        first++;
+      }
+      for(const j of burst.values())if(distance(a,imgs[j])<=threshold+8)join(i,j);
+      burst.set(key,i);
+    }
+  }
+  return current();
+}
+let groupingVersion=0, grouping=false;
+
+async function computeGroups() {
+  const version=++groupingVersion;
+  grouping=true;groups=[];
+  for(const p of P.values()){p._best=false;p._grp=-1;p._exact=false}
+
   const imgs = order.map(id => P.get(id)).filter(isImg);
   const n = imgs.length, parent = new Int32Array(n).map((_, i) => i);
   const find = i => { while (parent[i] !== i) { parent[i] = parent[parent[i]]; i = parent[i]; } return i; };
   const uni = (a, b) => { const ra = find(a), rb = find(b); if (ra !== rb) parent[rb] = ra; };
   const shaCount = new Map(), shaFirst = new Map();
-  imgs.forEach((p, i) => { shaCount.set(p.sha, (shaCount.get(p.sha) || 0) + 1); if (shaFirst.has(p.sha)) uni(shaFirst.get(p.sha), i); else shaFirst.set(p.sha, i); });
-  const thr = S.sim, thrBurst = S.sim + 8, win = S.burst * 1000;
-  for (let i = 0; i < n; i++) {
-    const a = imgs[i];
-    for (let j = i + 1; j < n; j++) {
-      const b = imgs[j];
-      const dd = pop32(a.h1 ^ b.h1) + pop32(a.h2 ^ b.h2);
-      if (dd <= thr || (dd <= thrBurst && win > 0 && a.dateExif && b.dateExif && Math.abs(a.date - b.date) <= win)) uni(i, j);
-    }
-  }
+  imgs.forEach((p,i)=>{
+    if(!p.sha||isPh(p.id))return;
+    shaCount.set(p.sha,(shaCount.get(p.sha)||0)+1);
+    if(shaFirst.has(p.sha))uni(shaFirst.get(p.sha),i);else shaFirst.set(p.sha,i);
+  });
+  const active=()=>version===groupingVersion;
+  if(!await nearbyImages(imgs,S.sim,S.burst*1000,uni,active)||!active())return;
+  grouping=false;
   const map = new Map();
   imgs.forEach((p, i) => { const r = find(i); if (!map.has(r)) map.set(r, []); map.get(r).push(p); });
   for (const p of P.values()) { p._best = false; p._grp = -1; p._exact = (shaCount.get(p.sha) || 0) > 1; }
   groups = [...map.values()].filter(g => g.length > 1).map(g => {
     g.sort((a, b) => (b.userBest ? 1 : 0) - (a.userBest ? 1 : 0) || bestScore(b) - bestScore(a) || b.w * b.h - a.w * a.h);
-    return { ids: g.map(p => p.id), exact: g.every(p => p.sha === g[0].sha) };
+    return { ids: g.map(p => p.id), exact: g.every(p => p._exact && p.sha === g[0].sha) };
   }).sort((a, b) => P.get(b.ids[0]).date - P.get(a.ids[0]).date);
   groups.forEach((g, gi) => g.ids.forEach((id, k) => { const p = P.get(id); p._grp = gi; p._best = k === 0; }));
-  if (NATIVE) setTimeout(analyzeFaces, 400);
+  if (NATIVE) setTimeout(analyzeFaces,400);
+  updateBadges();
+  if(['home','dups'].includes(currentView)&&!importing&&!spLock)refreshView();
 }
 // Appli iPhone : qualité des visages pour les photos des groupes (une seule fois par photo, gardée en mémoire)
 let facesBusy = false;
 async function analyzeFaces() {
-  if (facesBusy) return;
+  if (facesBusy||document.hidden||spLock||importing||grouping) return;
   const todo = groups.flatMap(g => g.ids).filter(id => { const p = P.get(id); return p && isImg(p) && p.face === undefined && id.startsWith('ph:'); });
   if (!todo.length) return;
   facesBusy = true;
   try {
-    for (let i = 0; i < todo.length; i += 40) {
-      const part = todo.slice(i, i + 40), r = await native('photos.faces', { ids: part.map(id => id.slice(3)) });
+    for (let i = 0; i < todo.length; i += 12) {
+      if(document.hidden||spLock||importing||grouping)break;
+      const part = todo.slice(i, i + 12), r = await native('photos.faces', { ids: part.map(id => id.slice(3)) });
       const got = new Map((r.items || []).map(x => ['ph:' + x.id, x.q]));
       for (const id of part) { const p = P.get(id); if (p) { p.face = got.has(id) ? (got.get(id) >= 0 ? got.get(id) : null) : null; markDirty(id); } }
     }
@@ -685,7 +762,7 @@ function renderHome() {
   const nDec = all.filter(decided).length, trash = all.filter(p => p.status === 'trash');
   const left = all.length - nDec;
   // héros : mosaïque de tes photos récentes en fond, place libérée en grand
-  const covers = order.filter(id => thumbs.get(id) && P.get(id).status !== 'trash').slice(0, 6);
+  const covers=[];for(const id of order){if(P.get(id).status!=='trash'&&thumbs.get(id))covers.push(id);if(covers.length===6)break}
   $('#heroBg').innerHTML = covers.map(id => `<i style="background-image:url('${thumbs.get(id)}')"></i>`).join('');
   $('#heroFreed').textContent = fmtSize(stats.freed || 0);
   $('#sumTitle').textContent = left ? plural(left, 'photo à trier', 'photos à trier') : 'Tout est trié 🎉';
@@ -876,10 +953,17 @@ async function runSpace(k,list,strong){
   spLock=true;
   const state=spState, ids=[...new Set(list.map(p=>p.id))], start=Date.now();
   const j={job:String(start),date:start,k,strong,total:ids.length,done:0,copies:0,skip:0,failed:0,potential:0,saved:0,errors:{},status:'Interrompue'};
+  const samples=[];
+  function estimate(){
+    if(samples.length<4||j.done<12||j.done>=j.total||k==='bigvid')return '';
+    const avg=samples.reduce((a,b)=>a+b,0)/samples.length;
+    const spread=Math.sqrt(samples.reduce((v,t)=>v+(t-avg)**2,0)/samples.length);
+    return avg>0&&spread/avg<.65?' · '+fmtLeft(avg*(j.total-j.done)):'';
+  }
   const draw=phase=>{
     const bar=$('#spBar'), label=$('#spTxt');
     if(bar){bar.style.transform='scaleX('+j.done/j.total+')';bar.parentElement.setAttribute('aria-valuenow',Math.floor(j.done*100/j.total))}
-    const eta=j.done>=24&&k!=='bigvid'&&j.done<ids.length? ' · '+fmtLeft((Date.now()-start)*(ids.length-j.done)/j.done):'';
+    const eta=estimate();
     if(label)label.textContent=phase+' · '+spCounts(j)+eta+' · '+fmtSize(j.potential)+' potentiels';
   };
   let finishBar;
@@ -894,26 +978,42 @@ async function runSpace(k,list,strong){
     await DB.put('kv',{k:'plan-'+j.job,v:ids});
     spStore(j);
     await native('keepAwake',{on:true});
-    for(const key of ids){
+    const max=k==='bigvid'||pending.batch!==6?1:k==='live'?3:6;
+    let width=max,offline=0;
+    while(j.done<ids.length){
       if(state.stop||document.hidden){j.status=state.stop?'Arrêt demandé':'Interrompue';break}
-      const id=key.slice(3);
-      j.inFlight=true;spStore(j);draw('Analyse');
-      let r=await native('space.lot',{mode:k,ids:[id],strong,job:j.job});
-      if(['cloud','offline','timeout'].includes(r?.error)&&!document.hidden&&!state.stop){
-        draw('Nouvelle tentative');await sleep(1200);
-        if(!document.hidden&&!state.stop)r=await native('space.lot',{mode:k,ids:[id],strong,job:j.job});
-      }
-      const row=spOutcome(id,r);
-      if(row.error){j.failed++;j.errors[row.error]=(j.errors[row.error]||0)+1}
-      else if(row.skip){
-        j.skip++;const p=P.get(key);
-        if(p){p.noGain={...p.noGain,[k]:1};markDirty(key)}
-      }else{j.copies++;j.potential+=row.before-row.after}
+      const batch=ids.slice(j.done,j.done+Math.min(width,100-j.done%100)).map(key=>key.slice(3));
+      const begin=performance.now();
+      j.inFlight=batch.length;spStore(j);draw('Analyse');
+      const send=items=>native('space.lot',{mode:k,ids:items,strong,job:j.job});
+      const answer=await send(batch);
+      if(!answer?.items&&batch.length>1)throw Error(answer?.error||'unknown');
+      let stop=false,issues=0;
       if(j.done%100===0)page=[];
-      page.push(row);
+      for(const id of batch){
+        let r=answer?.items?answer.items[id]:answer;
+        if(['cloud','offline','timeout'].includes(r?.error)&&!document.hidden&&!state.stop&&issues===0&&offline===0){
+          draw('Nouvelle tentative');await sleep(600);
+          if(!document.hidden&&!state.stop){const retry=await send([id]);r=retry?.items?retry.items[id]:retry}
+        }
+        const row=spOutcome(id,r);
+        if(row.error){issues++;j.failed++;j.errors[row.error]=(j.errors[row.error]||0)+1}
+        else if(row.skip){
+          j.skip++;const p=P.get('ph:'+id);
+          if(p){p.noGain={...p.noGain,[k]:1};markDirty(p.id)}
+        }else{j.copies++;j.potential+=row.before-row.after}
+        offline=row.error==='offline'?offline+1:0;
+        if(offline>=3||['access','storage','journal','interrupted','unknown','pending'].includes(row.error))stop=true;
+        page.push(row);
+      }
       await DB.put('kv',{k:'lot-'+j.job+'-'+Math.floor(j.done/100),v:page});
-      j.done++;j.inFlight=false;spStore(j);draw('Bilan');
-      if(['access','storage','journal','interrupted','unknown','pending'].includes(row.error))break;
+      j.done+=batch.length;j.inFlight=0;
+      const elapsed=performance.now()-begin;
+      if(!issues){samples.push(elapsed/batch.length);if(samples.length>10)samples.shift()}
+      else samples.length=0;
+      width=issues||elapsed>12000?1:Math.min(max,width+1);
+      spStore(j);draw('Bilan');
+      if(stop)break;
     }
     if(j.done===j.total)j.status=j.failed?'Terminé avec erreurs':'Traitement terminé';
   }catch(e){j.issue=Object.prototype.hasOwnProperty.call(spErrors,e.message)?e.message:'journal'}
@@ -939,7 +1039,7 @@ function spReport(j,persisted=true){
   openSheet(`<h3>${esc(j.status)}</h3><p>${SPACE[j.k].title} · ${new Date(j.date).toLocaleString('fr-FR')}</p>
     <p>${spCounts(j)}</p><p>Gain potentiel initial · ${fmtSize(j.potential)}<br>Après suppression confirmée · ${fmtSize(j.saved)}</p>
     <p>${j.saved?'Les originaux peuvent encore occuper de la place dans « Supprimés récemment ».':'Aucune suppression des originaux confirmée dans ce bilan.'} Espace réellement disponible non mesuré.</p>
-    ${j.inFlight?'<p>Dernier média sans réponse. Vérifie Photos avant de reprendre.</p>':''}
+    ${j.inFlight?'<p>Dernier lot sans réponse. Vérifie Photos avant de reprendre.</p>':''}
     ${persisted?'':'<p>Historique non enregistré.</p>'}
     ${j.issue?'<p>'+esc(spErrors[j.issue])+'</p>':''}
     ${Object.entries(j.errors).map(([k,n])=>'<p>'+n+' · '+esc(spErrors[k])+'</p>').join('')}
@@ -950,7 +1050,7 @@ function spReport(j,persisted=true){
   const box=$('#spItems');
   spDetails(j).then(({ids,results})=>{
     const retry=ids.filter((id,i)=>results[i]?.error&&!['format','verify','pending','unknown','journal'].includes(results[i].error));
-    const resume=ids.slice(j.done+(j.inFlight?1:0));
+    const resume=ids.slice(j.done+Number(j.inFlight||0));
     const choose=keys=>{
       const list=keys.map(id=>P.get(id)).filter(p=>p&&BASE[j.k].filter(p));
       if(!list.length)return toast('Aucun original disponible');
@@ -1450,6 +1550,7 @@ function renderDupSummary() {
   $('#btnDupAll').textContent = open.length ? `Garder les ★, jeter le reste (${groupExtra()})` : 'Tous les groupes sont triés';
 }
 function renderDups() {
+  if(grouping){$('#dupList').textContent='Recherche des photos similaires…';return}
   renderDupSummary();
   const showDone = $('#dupShowDone').checked;
   const list = groups.map((g, gi) => ({ g, gi })).filter(x => showDone || !groupResolved(x.g));
@@ -2368,73 +2469,87 @@ function setupNative() {
 }
 
 async function importNative(opt = {}) {
-  if (spLock && !opt.optimisation) return;
-  if (importing) { if (!opt.quiet) toast('Une analyse est déjà en cours'); return; }
-  let r;
-  try { r = await native('photos.list', { videos: S.nVideos !== false }); }
-  catch (e) { if (!opt.quiet) toast(e.message || 'Accès aux photos impossible', { ms: 5000 }); return; }
-  if (!r.granted) { if (!opt.quiet) nativeAccessSheet(); return; }
-  const list = r.assets || [], present = new Set(list.map(a => 'ph:' + a.id));
-  // photos supprimées entre-temps dans l'appli Photos (seulement si Tri voit toute la photothèque)
-  if (!r.limited) { const gone = [...P.keys()].filter(id => isPh(id) && (S.nVideos !== false || P.get(id)?.kind !== "video") && !present.has(id)); if (gone.length) await removePhotos(gone, true); }
-  for (const a of list) { const p = P.get('ph:' + a.id); if (!p) continue; if (!!a.fav !== !!p.fav && a.fav) { p.fav = true; markDirty(p.id); } if (!!a.live !== !!p.live) { p.live = !!a.live; markDirty(p.id); } }
+  if(spLock&&!opt.optimisation)return false;
+  if(importing){if(!opt.quiet)toast('Une analyse est déjà en cours');return false}
+  importing=true;cancelImport=false;
+  try{return await scanNative(opt)}
+  catch(e){toast('Analyse interrompue. Vérifie le stockage et l’accès à Photos puis actualise.');return false}
+  finally{importing=false;$('#progressCard').classList.add('hidden')}
+}
+async function scanNative(opt){
+  const videos=S.nVideos!==false;
+  const r=await native('photos.list',{videos});
+  if(!r?.granted){if(!opt.quiet)nativeAccessSheet();return false}
+  const list=r.assets;
+  if(!Array.isArray(list)||list.length!==r.count||list.some(a=>!a||typeof a.id!=='string'||!a.id||!['i','v'].includes(a.k)))throw Error('catalogue');
+  const present=new Set(list.map(a=>'ph:'+a.id));
+  if(present.size!==list.length)throw Error('identifiants');
+  if(r.limited===false&&list.length>0){
+    const gone=[...P.keys()].filter(id=>isPh(id)&&(videos||P.get(id)?.kind!=='video')&&!present.has(id));
+    if(gone.length)await removePhotos(gone,true);
+  }
+  for(const a of list){
+    const p=P.get('ph:'+a.id);if(!p)continue;
+    if(a.fav&&!p.fav){p.fav=true;markDirty(p.id)}
+    if(!!a.live!==!!p.live){p.live=!!a.live;markDirty(p.id)}
+  }
   const todo = list.filter(a => !P.has('ph:' + a.id)).sort((a, b) => b.d - a.d);   // les plus récentes d'abord
-  S.nLastScan = Date.now(); saveSettings();
-  if (!todo.length) { rebuild(); sw.built = false; renderAll(); if (!opt.quiet) toast(r.limited ? 'Aucune nouvelle photo (Tri n’a accès qu’à une partie de tes photos)' : 'Aucune nouvelle photo'); return true; }
-
-  importing = true; cancelImport = false;
+  if(!todo.length){
+    S.nLastScan=Date.now();saveSettings();sw.built=false;rebuild();renderAll();
+    if(!opt.quiet)toast(r.limited?'Accès partiel à Photos':'Aucune nouvelle photo');
+    return true;
+  }
   show('home');
-  $('#importCard').classList.add('hidden'); $('#progressCard').classList.remove('hidden');
-  $('#progText').textContent = `${plural(todo.length, 'nouvelle photo', 'nouvelles photos')} à analyser…`;
-  $('#progCount').textContent = `0/${todo.length}`; $('#progBar').style.width = '0';
-  let added = 0, failed = 0, done = 0, next = 0, batch = [], blobs = [];
-  const t0 = performance.now(), total = todo.length;
-  const save = async () => {
-    if (!batch.length) return;
-    const b1 = batch, b2 = blobs; batch = []; blobs = [];
-    try { await DB.put('photos', b1.map(strip)); await DB.put('blobs', b2); }
-    catch (e) { toast('Stockage plein : certaines analyses ne seront pas gardées'); }
-  };
+  $('#importCard').classList.add('hidden');$('#progressCard').classList.remove('hidden');
+  let added=0,failed=0,done=0;
+  const total=todo.length;
+  $('#progText').textContent='Analyse des miniatures';
+  $('#progCount').textContent='0/'+total;$('#progBar').style.width='0';
   const one = async a => {
     const id = 'ph:' + a.id, video = a.k === 'v';
-    const res = await fetch(phUrl('thumb', id, THUMB));
-    if (!res.ok) throw new Error('miniature');
-    const blob = await res.blob();
+    const controller=new AbortController(),timeout=setTimeout(()=>controller.abort(),45000);
+    let res,blob;
+    try{
+      res=await fetch(phUrl('thumb',id,THUMB),{signal:controller.signal});
+      if(!res.ok)throw Error('miniature');
+      blob=await res.blob();
+    }finally{clearTimeout(timeout)}
     const size = +(res.headers.get('x-size') || 0);
     let name = ''; try { name = decodeURIComponent(res.headers.get('x-name') || ''); } catch (e) {}
     const an = video ? { thumb: blob, lum: 128, clipLo: 0, clipHi: 0, sharp: 999, h1: 0, h2: 0 } : await analyzeLocked(blob);
-    const thumb = an.thumb; delete an.thumb;
+    delete an.thumb;
     const rec = Object.assign({ id, name: name || `${video ? 'VID' : 'IMG'}_${dayKey(a.d)}`, size, type: video ? 'video/quicktime' : 'image/jpeg', kind: video ? 'video' : 'image',
       status: null, fav: !!a.fav, albums: [], done: false, addedAt: Date.now() }, an,
       { w: a.w, h: a.h, dur: a.dur || 0, date: a.d, dateExif: true, shot: !!a.shot, live: !!a.live, make: '' });
-    rec.sha = video ? id : `ph:${a.w}x${a.h}:${Math.round(a.d / 1000)}:${rec.h1}:${rec.h2}`;   // « identique » = même taille, même seconde, même empreinte
-    rec.q = quality(rec);
-    if (pending[id]) { Object.assign(rec, pending[id]); delete pending[id]; }
-    addRecord(rec); thumbs.set(id, URL.createObjectURL(thumb));
-    batch.push(rec); blobs.push({ id, thumb });
-    added++;
+    rec.sha=id; // A similar thumbnail is not proof of byte-for-byte identity.
+    rec.q=quality(rec);
+    if(pending[id])Object.assign(rec,pending[id]);
+    return rec;
   };
-  const worker = async () => {
-    while (next < total && !cancelImport) {
-      const a = todo[next++];
-      try { await one(a); } catch (e) { failed++; }
-      done++;
-      if (batch.length >= 30) await save();
-      if (done % 4 === 0 || done === total) {
-        const per = (performance.now() - t0) / done, left = Math.round(per * (total - done) / 1000);
-        $('#progText').textContent = `Analyse de ta galerie…`;
-        $('#progCount').textContent = `${done}/${total}` + (left > 3 ? ` · ~${left > 90 ? Math.round(left / 60) + ' min' : left + ' s'}` : '');
-        $('#progBar').style.width = (done / total * 100) + '%';
-        await sleep(0);
+  for(let start=0;start<total&&!cancelImport;start+=24){
+    const page=[];
+    for(let i=start;i<Math.min(start+24,total)&&!cancelImport;i+=2){
+      if(document.hidden){cancelImport=true;break}
+      const pair=await Promise.allSettled(todo.slice(i,i+2).map(one));
+      for(const item of pair){
+        if(item.status==='fulfilled')page.push(item.value);else failed++;
+        done++;
       }
+      $('#progCount').textContent=done+'/'+total+' · '+failed+' en échec';
+      $('#progBar').style.width=100*done/total+'%';
     }
-  };
-  await Promise.all([worker(), worker(), worker()]);
-  await save();
-  kvSave('pending', pending);
-  importing = false;
+    try{if(page.length)await DB.put('photos',page.map(strip))}
+    catch(e){failed+=page.length;cancelImport=true;toast('Espace insuffisant pour enregistrer l’analyse.');break}
+    for(const rec of page){
+      addRecord(rec);thumbs.set(rec.id,phUrl('thumb',rec.id,THUMB));delete pending[rec.id];added++;
+    }
+    await sleep(0);
+  }
+  if(!cancelImport&&!failed){S.nLastScan=Date.now();saveSettings()}
+  kvSave('pending',pending);
+  importing=false;
   $('#progressCard').classList.add('hidden');
-  rebuild(); sw.built = false; renderAll();
+  rebuild();sw.built=false;renderAll();
   const parts = [plural(added, 'nouvelle photo analysée', 'nouvelles photos analysées')];
   if (failed) parts.push(`${failed} illisible(s) (iCloud indisponible ?)`);
   if (cancelImport) parts.push('analyse interrompue, touche « Actualiser » pour reprendre');
@@ -2551,12 +2666,21 @@ document.addEventListener('drop', async e => {
 async function init() {
   try {
     await DB.open();
-    const [ph, bl, al, kv] = await Promise.all([DB.all('photos'), DB.all('blobs'), DB.all('albums'), DB.all('kv')]);
+    const [ph,al,kv]=await Promise.all([DB.all('photos'),DB.all('albums'),DB.settings()]);
+    // iOS thumbnails are requested by the visible cells, never preloaded in bulk.
+    const bl=NATIVE?[]:await DB.all('blobs');
+    if(NATIVE){
+      const imported=ph.filter(p=>!isPh(p.id));
+      for(let i=0;i<imported.length;i+=40){
+        const page=await Promise.all(imported.slice(i,i+40).map(p=>DB.get('blobs',p.id)));
+        bl.push(...page.filter(Boolean));
+      }
+    }
     const kvm = Object.fromEntries(kv.map(x => [x.k, x.v]));
     Object.assign(S, kvm.settings || {});
     stats = kvm.stats || stats; pending = kvm.pending || {};
     albums = al.sort((a, b) => a.created - b.created);
-    ph.forEach(r => { if (r.q == null) r.q = quality(r); addRecord(r); });
+    ph.forEach(r => { if (r.q == null) r.q = quality(r); addRecord(r); if(NATIVE&&isPh(r.id))thumbs.set(r.id,phUrl("thumb",r.id,THUMB)); });
     for(const entry of kv) if(entry.k.startsWith('space-transfer-')) await spTransfer(entry.k.slice(15),entry.v);
     bl.forEach(b => { if (!P.has(b.id)) return; if (b.thumb) thumbs.set(b.id, URL.createObjectURL(b.thumb)); if (b.orig) origs.set(b.id, b.orig); });
   } catch (e) {

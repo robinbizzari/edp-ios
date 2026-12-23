@@ -6,7 +6,7 @@ permissions:
   contents: read
 jobs:
   tri:
-    runs-on: macos-15
+    runs-on: macos-15-intel
     timeout-minutes: 35
     steps:
       - uses: actions/checkout@v4
@@ -21,6 +21,10 @@ jobs:
           node --check EDP-iOS/Tri/web/app.js
           node test-tri.cjs
           node tests/test.cjs
+      - name: Tester JPEG, PNG et image tronquée avec ImageIO
+        run: |
+          xcrun swiftc EDP-iOS/Tri/TriPhotoCodec.swift tests/TestPhotos.swift -o "$RUNNER_TEMP/test-photos"
+          "$RUNNER_TEMP/test-photos"
       - name: Compiler Tri uniquement
         working-directory: EDP-iOS
         run: |

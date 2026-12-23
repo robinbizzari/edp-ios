@@ -100,7 +100,7 @@ extension PhotoLibrary {
     }
 
 
-    private enum Prepared { case file(URL), noGain, failed, problem(Failure) }
+    private enum Prepared { case file(URL), failed, problem(Failure) }
     private static func discard(_ url: URL) { try? FileManager.default.removeItem(at:url) }
 
     private static func waitFor<T>(_ start: (@escaping (T)->Void)->Void) -> T {
@@ -142,7 +142,7 @@ extension PhotoLibrary {
         let count = try stream(resource,expected:p.digest)
         guard count == p.after else { throw Failure.verify }
     }
-    private static func stream(_ resource: PHAssetResource, expected: Data?) throws -> Int64 {
+    private static func stream(_ resource: PHAssetResource, expected: Data?, sink: FileHandle? = nil) throws -> Int64 {
         let manager = PHAssetResourceManager.default()
         let opts = PHAssetResourceRequestOptions()
         opts.isNetworkAccessAllowed = true
@@ -153,72 +153,60 @@ extension PhotoLibrary {
         let lock = NSLock()
         let request = manager.requestData(for:resource,options:opts,dataReceivedHandler:{ data in
             lock.lock(); defer { lock.unlock() }
-            if expected != nil { hash.update(data:data) }; count += Int64(data.count)
+            guard problem == nil else { return }
+            do { try sink?.write(contentsOf:data) } catch { problem = .storage; return }
+            if expected != nil { hash.update(data:data) }
+            count += Int64(data.count)
         },completionHandler:{ error in
             lock.lock()
-            if let error = error as NSError? {
+            if problem != nil { /* keep the write error */ }
+            else if let error = error as NSError? {
                 problem = error.code == NSURLErrorNotConnectedToInternet ? .offline : .cloud
             } else if let expected = expected, Data(hash.finalize()) != expected { problem = .verify }
             lock.unlock(); signal.signal()
         })
         if signal.wait(timeout:.now() + (resource.type == .video ? 900 : 120)) == .timedOut {
+            lock.lock(); problem = .timeout; lock.unlock()
             manager.cancelDataRequest(request); throw Failure.timeout
         }
         if let problem = problem { throw problem }
         guard count > 0 else { throw Failure.verify }
         return count
     }
-    private static func prepare(_ mode: String, _ asset: PHAsset, _ strong: Bool, _ phase: @escaping (String)->Void, _ out: @escaping (Prepared) -> Void) {
-        switch mode {
-        case "live":
-            guard asset.mediaSubtypes.contains(.photoLive) else { out(.noGain); return }
-            imageData(asset) { data, uti, issue in
-                if let issue = issue { out(.problem(issue)); return }
-                phase("convert")
-                guard let data = data else { out(.failed); return }
-                let ext = uti.flatMap { UTType($0)?.preferredFilenameExtension } ?? "heic"
-                let url = tempFile(ext)
-                do { try data.write(to: url); out(.file(url)) } catch { discard(url); out(.failed) }
-            }
-        case "jpg":
-            guard asset.mediaType == .image, !asset.mediaSubtypes.contains(.photoLive) else { out(.noGain); return }
-            imageData(asset) { data, uti, issue in
-                if let issue = issue { out(.problem(issue)); return }
-                phase("convert")
-                autoreleasepool {
-                    guard let data = data, let uti = uti, let type = UTType(uti),
-                          let source = CGImageSourceCreateWithData(data as CFData, nil) else { out(.failed); return }
-                    // déjà en HEIC (ou autre) : rien à gagner
-                    guard type.conforms(to: .jpeg) || type.conforms(to: .png) else { out(.noGain); return }
-                    let url = tempFile("heic")
-                    guard CGImageSourceGetCount(source) == 1, let dest = CGImageDestinationCreateWithURL(url as CFURL, UTType.heic.identifier as CFString, 1, nil) else { discard(url); out(.failed); return }
-                    CGImageDestinationAddImageFromSource(dest, source, 0, [kCGImageDestinationLossyCompressionQuality: 0.8] as CFDictionary)
-                    if CGImageDestinationFinalize(dest) { out(.file(url)) } else { discard(url); out(.failed) }
-                }
-            }
-        default:
-            guard asset.mediaType == .video else { out(.noGain); return }
-            exportVideo(asset, strong, phase, out)
+    private static func photoFile(_ asset: PHAsset, live: Bool, stage: (String)->Void) throws -> (URL,Int64) {
+        let resources = PHAssetResource.assetResources(for:asset)
+        guard let photo = resources.first(where:{ $0.type == .photo }),
+              let ext = UTType(photo.uniformTypeIdentifier)?.preferredFilenameExtension else { throw Failure.format }
+        let input = tempFile(ext)
+        var keepInput = false
+        defer { if !keepInput { discard(input) } }
+        guard FileManager.default.createFile(atPath:input.path,contents:nil) else { throw Failure.storage }
+        let sink = try FileHandle(forWritingTo:input)
+        let size: Int64
+        do {
+            defer { try? sink.close() }
+            size = try stream(photo,expected:nil,sink:sink)
         }
-    }
-
-    /// Photo en pleine qualité (téléchargée depuis iCloud si besoin), 90 s maximum.
-    private static func imageData(_ asset: PHAsset, _ done: @escaping (Data?, String?, Failure?) -> Void) {
-        let once = Once<(Data?, String?, Failure?)> { v in DispatchQueue.global(qos: .userInitiated).async { done(v.0, v.1, v.2) } }
-        let options = PHImageRequestOptions()
-        options.isNetworkAccessAllowed = true
-        options.version = .current
-        options.deliveryMode = .highQualityFormat
-        let req = PHImageManager.default().requestImageDataAndOrientation(for: asset, options: options) { data, uti, _, info in
-            let error = info?[PHImageErrorKey] as? NSError
-            let issue: Failure? = data != nil ? nil : (error?.code == NSURLErrorNotConnectedToInternet ? .offline : (info?[PHImageResultIsInCloudKey] as? Bool == true ? .cloud : .unavailable))
-            once.call((data, uti, issue)) }
-        DispatchQueue.global().asyncAfter(deadline: .now() + 90) {
-            PHImageManager.default().cancelImageRequest(req)
-            once.call((nil, nil, .timeout))
+        guard fileSize(input) == size else { throw Failure.storage }
+        if live {
+            guard let motion = resources.first(where:{ $0.type == .pairedVideo }) else { throw Failure.format }
+            let total = size + (try stream(motion,expected:nil))
+            stage("convert")
+            keepInput = true
+            return (input,total)
         }
+        try active()
+        stage("convert")
+        let output = tempFile("heic")
+        do {
+            try autoreleasepool { try TriPhotoCodec.encode(input,to:output) }
+        } catch TriPhotoCodec.Issue.unsupported {
+            discard(output); throw Failure.format
+        } catch {
+            discard(output); throw Failure.conversion
+        }
+        return (output,size)
     }
-
 
     private static func exportVideo(_ asset: PHAsset, _ strong: Bool, _ phase: @escaping (String)->Void, _ out: @escaping (Prepared)->Void) {
         let options = PHVideoRequestOptions()
@@ -252,39 +240,112 @@ extension PhotoLibrary {
             received.call(nil); PHImageManager.default().cancelImageRequest(req)
         }
     }
-    private static func createOne(_ asset: PHAsset, _ url: URL, _ pair: Pair) throws -> Pair {
-        var p = pair
-        let ok: Bool = waitFor { complete in
-            let albums = PHAssetCollection.fetchAssetCollectionsContaining(asset, with:.album, options:nil)
-            var created: String?
+    private struct Staged {
+        let asset: PHAsset
+        let file: URL
+        let pair: Pair
+    }
+    private static func commit(_ items:[Staged], _ stage:@escaping (String)->Void,
+                               _ results:inout [String:[String:Any]]) {
+        guard !items.isEmpty else { return }
+        do { try active() } catch {
+            for item in items { results[item.pair.old] = ["error":"interrupted"] }
+            return
+        }
+        var ready:[Staged] = []
+        for item in items {
+            do { try put(item.pair); ready.append(item) }
+            catch { results[item.pair.old] = ["error":"journal"] }
+        }
+        guard !ready.isEmpty else { return }
+        stage("save")
+        let batch = ready
+        let albums = batch.map { PHAssetCollection.fetchAssetCollectionsContaining($0.asset,with:.album,options:nil) }
+        var created:[String:String] = [:]
+        let success:Bool = waitFor { complete in
             PHPhotoLibrary.shared().performChanges({
-                let request = PHAssetCreationRequest.forAsset()
-                let opts = PHAssetResourceCreationOptions()
-                if let name = PHAssetResource.assetResources(for:asset).first?.originalFilename {
-                    let stem = (name as NSString).deletingPathExtension as NSString
-                    opts.originalFilename = stem.appendingPathExtension(url.pathExtension.uppercased()) ?? name
-                }
-                request.addResource(with:asset.mediaType == .video ? .video : .photo,fileURL:url,options:opts)
-                request.creationDate = asset.creationDate
-                request.location = asset.location
-                request.isFavorite = asset.isFavorite
-                if let placeholder = request.placeholderForCreatedAsset {
-                    created = placeholder.localIdentifier
-                    albums.enumerateObjects { album,_,_ in
-                        if album.canPerform(.addContent) {
-                            PHAssetCollectionChangeRequest(for:album)?.addAssets([placeholder] as NSArray)
+                var requests:[String:PHAssetCollectionChangeRequest] = [:]
+                for (i,item) in batch.enumerated() {
+                    let asset = item.asset
+                    let request = PHAssetCreationRequest.forAsset()
+                    let opts = PHAssetResourceCreationOptions()
+                    if let name = PHAssetResource.assetResources(for:asset).first?.originalFilename {
+                        let stem = (name as NSString).deletingPathExtension as NSString
+                        opts.originalFilename = stem.appendingPathExtension(item.file.pathExtension.uppercased()) ?? name
+                    }
+                    request.addResource(with:asset.mediaType == .video ? .video : .photo,fileURL:item.file,options:opts)
+                    request.creationDate = asset.creationDate
+                    request.location = asset.location
+                    request.isFavorite = asset.isFavorite
+                    if let placeholder = request.placeholderForCreatedAsset {
+                        created[item.pair.old] = placeholder.localIdentifier
+                        albums[i].enumerateObjects { album,_,_ in
+                            guard album.canPerform(.addContent) else { return }
+                            let key = album.localIdentifier
+                            if requests[key] == nil { requests[key] = PHAssetCollectionChangeRequest(for:album) }
+                            requests[key]?.addAssets([placeholder] as NSArray)
                         }
                     }
                 }
-            },completionHandler:{ success,_ in
-                if success { p.new = created ?? "" }
-                complete(success)
-            })
+            },completionHandler:{ ok,_ in complete(ok) })
         }
-        guard ok else { try drop(p); throw Failure.save }
-        guard !p.new.isEmpty else { throw Failure.verify }
-        try put(p)
-        return p
+        if !success {
+            // Retry separately only after PhotoKit has rejected the entire transaction.
+            for item in batch {
+                do {
+                    try drop(item.pair)
+                    if batch.count > 1 { commit([item],stage,&results) }
+                    else { results[item.pair.old] = ["error":"save"] }
+                } catch { results[item.pair.old] = ["error":"journal"] }
+            }
+            return
+        }
+        // Persist every identifier before the first potentially slow readback.
+        var pairs:[Pair] = []
+        for item in batch {
+            var p = item.pair
+            results[p.old] = ["error":"verify"]
+            guard let id = created[p.old], !id.isEmpty else { continue }
+            p.new = id
+            do { try put(p); pairs.append(p) }
+            catch { results[p.old] = ["error":"journal"] }
+        }
+        let copies = Dictionary(uniqueKeysWithValues:assets(pairs.map{$0.new}).map{($0.localIdentifier,$0)})
+        for p in pairs {
+            stage("read")
+            guard let item = batch.first(where:{$0.pair.old == p.old}),
+                  let copy = copies[p.new], copy.mediaType == item.asset.mediaType,
+                  copy.mediaType == .video || (copy.pixelWidth == item.asset.pixelWidth && copy.pixelHeight == item.asset.pixelHeight),
+                  copy.modificationDate != nil, p.modified != nil else { continue }
+            do {
+                try check(p,copy)
+                var verified = p
+                verified.verified = true
+                verified.copyDate = copy.modificationDate
+                try put(verified)
+                results[p.old] = ["created":1,"before":p.before,"after":p.after,"new":p.new]
+            } catch { results[p.old] = ["error":"verify"] }
+        }
+    }
+
+    private static func lot(_ ids:[String], _ mode:String, _ strong:Bool, _ job:String,
+                            _ stage:@escaping (String)->Void) throws -> [String:Any] {
+        let limit = mode == "bigvid" ? 1 : 6
+        guard !ids.isEmpty, ids.count <= limit, Set(ids).count == ids.count else { throw Failure.format }
+        var files:[Staged] = []
+        defer { for item in files { discard(item.file) } }
+        var results:[String:[String:Any]] = [:]
+        for id in ids {
+            do {
+                let item = try autoreleasepool { try prepareItem(id,mode,strong,job,stage) }
+                if Double(item.pair.after) >= Double(item.pair.before)*0.9 {
+                    discard(item.file)
+                    results[id] = ["noGain":[id],"before":item.pair.before,"after":item.pair.after]
+                } else { files.append(item) }
+            } catch { results[id] = ["error":(error as? Failure)?.rawValue ?? "journal"] }
+        }
+        commit(files,stage,&results)
+        return ["items":results]
     }
     // A crash between creation and verification may leave a known pair.
     // Re-check the exact bytes before offering any action. Unknown IDs stay blocked.
@@ -304,8 +365,8 @@ extension PhotoLibrary {
         let status = PHPhotoLibrary.authorizationStatus(for:.readWrite)
         guard status == .authorized || status == .limited else { throw Failure.access }
     }
-    private static func convert(_ id:String, _ mode:String, _ strong:Bool, _ job:String,
-                                _ stage:@escaping (String)->Void) throws -> [String:Any] {
+    private static func prepareItem(_ id:String, _ mode:String, _ strong:Bool, _ job:String,
+                                _ stage:@escaping (String)->Void) throws -> Staged {
         try active()
         guard ledger[id] == nil, !job.isEmpty, ["jpg","bigvid","live"].contains(mode) else { throw Failure.pending }
         guard let asset = assets([id]).first else { throw Failure.unavailable }
@@ -316,37 +377,31 @@ extension PhotoLibrary {
               !asset.mediaSubtypes.contains(.videoHighFrameRate), !asset.mediaSubtypes.contains(.videoTimelapse),
               !asset.isHidden, asset.burstIdentifier == nil else { throw Failure.format }
         stage("fetch")
-        let before = try originalBytes(asset)
-        try active()
-        if let available = try? FileManager.default.temporaryDirectory.resourceValues(forKeys:[.volumeAvailableCapacityForImportantUsageKey]).volumeAvailableCapacityForImportantUsage,
-           available < before + 32_000_000 { throw Failure.storage }
-        stage("fetch")
-        let result: Prepared = waitFor { callback in prepare(mode,asset,strong,stage,callback) }
-        switch result {
-        case .failed: throw Failure.conversion
-        case .problem(let error): throw error
-        case .noGain: throw Failure.format
-        case .file(let url):
-            defer { discard(url) }
+        let before: Int64
+        let url: URL
+        if mode == "bigvid" {
+            before = try originalBytes(asset)
+            try active()
+            if let available = try? FileManager.default.temporaryDirectory.resourceValues(forKeys:[.volumeAvailableCapacityForImportantUsageKey]).volumeAvailableCapacityForImportantUsage,
+               available < before + 32_000_000 { throw Failure.storage }
+            let result: Prepared = waitFor { callback in exportVideo(asset,strong,stage,callback) }
+            switch result {
+            case .failed: throw Failure.conversion
+            case .problem(let error): throw error
+            case .file(let exported): url = exported
+            }
+        } else {
+            (url,before) = try photoFile(asset,live:mode == "live",stage:stage)
+        }
+        do {
             stage("verify")
             try validate(url,asset:asset)
             let after = fileSize(url)
-            guard Double(after) < Double(before)*0.9 else { return ["noGain":[id],"before":before,"after":after] }
-            var p = Pair(old:id,job:job,before:before,modified:asset.modificationDate,after:after,digest:try readDigest(url))
-            try active()
-            stage("save")
-            try put(p)
-            p = try createOne(asset,url,p)
-            stage("read")
-            guard let copy = assets([p.new]).first, copy.mediaType == asset.mediaType,
-                  copy.mediaType == .video || (copy.pixelWidth == asset.pixelWidth && copy.pixelHeight == asset.pixelHeight)
-                  else { throw Failure.verify }
-            do { try check(p,copy) } catch { throw Failure.verify }
-            guard copy.modificationDate != nil, p.modified != nil else { throw Failure.verify }
-            p.verified = true; p.copyDate = copy.modificationDate
-            try put(p)
-            return ["created":1,"before":before,"after":after,"new":p.new]
-        }
+            let digest: Data
+            if Double(after) < Double(before)*0.9 { digest = try readDigest(url) } else { digest = Data() }
+            let pair = Pair(old:id,job:job,before:before,modified:asset.modificationDate,after:after,digest:digest)
+            return Staged(asset:asset,file:url,pair:pair)
+        } catch { discard(url); throw error }
     }
 
     private static func writableAlbums(_ asset: PHAsset) -> Set<String> {
@@ -412,13 +467,12 @@ extension PhotoLibrary {
                 switch action {
                 case "space.pending":
                     if payload["recover"] as? Bool == true { try recover() }
-                    response = ["version":2,"count":ledger.count,"saved":potential,
+                    response = ["version":2,"batch":6,"count":ledger.count,"saved":potential,
                                 "pairs":ledger.values.map { p -> [String:Any] in
                         ["old":p.old,"new":p.new,"verified":p.verified,"job":p.job,"before":p.before,"after":p.after]
                     }]
                 case "space.lot":
-                    guard ids.count == 1 else { throw Failure.format }
-                    response = try convert(ids[0],payload["mode"] as? String ?? "",payload["strong"] as? Bool ?? false,
+                    response = try lot(ids,payload["mode"] as? String ?? "",payload["strong"] as? Bool ?? false,
                                            payload["job"] as? String ?? "",emit)
                 case "space.finish","space.undo":
                     guard payload["confirmed"] as? Bool == true else { throw Failure.cancelled }

@@ -88,7 +88,7 @@ final class TriWebViewController: UIViewController, WKScriptMessageHandler, WKNa
             PhotoLibrary.authorize { granted, limited in
                 guard granted else { reply(true, ["granted": false, "limited": false, "assets": [Any]()]); return }
                 PhotoLibrary.list(videos: (payload["videos"] as? Bool) ?? true) { assets in
-                    reply(true, ["granted": true, "limited": limited, "assets": assets])
+                    reply(true, ["granted": true, "limited": limited, "count": assets.count, "assets": assets])
                 }
             }
 
