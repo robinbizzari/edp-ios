@@ -29,12 +29,21 @@ jobs:
         run: |
           xcrun swiftc EDP-iOS/Tri/TriPhotoCodec.swift tests/TestPhotos.swift -o "$RUNNER_TEMP/test-photos"
           "$RUNNER_TEMP/test-photos"
+      - name: Vérifier les types Swift avec le SDK iPhone
+        working-directory: EDP-iOS
+        run: xcrun --sdk iphoneos swiftc -typecheck -parse-as-library -swift-version 5 -target arm64-apple-ios16.0 -sdk "$(xcrun --sdk iphoneos --show-sdk-path)" Tri/*.swift
+      - name: Générer le projet de compilation isolé
+        working-directory: EDP-iOS
+        run: |
+          ruby -rxcodeproj -e 'puts Xcodeproj::VERSION' || gem install --user-install --no-document xcodeproj -v 1.27.0
+          ruby ../tests/tri_project.rb
       - name: Compiler Tri uniquement
         working-directory: EDP-iOS
         run: |
-          command -v xcodegen || brew install xcodegen
-          xcodegen generate
-          xcodebuild -project EDP.xcodeproj -scheme Tri -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO MARKETING_VERSION="1.1.$GITHUB_RUN_NUMBER" CURRENT_PROJECT_VERSION="$((1000+GITHUB_RUN_NUMBER))" build
+          xcodebuild -project TriOnly.xcodeproj -scheme Tri -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO MARKETING_VERSION="1.1.$GITHUB_RUN_NUMBER" CURRENT_PROJECT_VERSION="$((1000+GITHUB_RUN_NUMBER))" build
+      - name: Vérifier et empaqueter Tri
+        working-directory: EDP-iOS
+        run: |
           mkdir Payload
           cp -R build/Build/Products/Release-iphoneos/Tri.app Payload/
           test -s Payload/Tri.app/web/app.js
