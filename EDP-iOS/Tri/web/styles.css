@@ -557,3 +557,13 @@ html,body{touch-action:pan-x pan-y;-webkit-text-size-adjust:100%;overscroll-beha
   #btnContinue:active,.hold-action.holding{transform:none}
 }
 @media(prefers-reduced-transparency:reduce){nav.tabs .tab-lens{background:var(--accent-soft);backdrop-filter:none;-webkit-backdrop-filter:none}}
+
+/* Ergonomie et navigation • v2 */
+:is(a,button,input,textarea,select,[tabindex]):focus-visible{outline:3px solid var(--ring,#1763bd);outline-offset:3px;box-shadow:0 0 0 3px #fff}
+#tourCard .tr-count{text-align:center;font-size:.84rem;font-weight:600;letter-spacing:.025em;margin:12px auto 0}
+#tourCard .tr-count+.tr-dots{margin:9px 0 16px}
+#tourCard button.tr-skip{color:inherit;text-decoration:underline;text-underline-offset:4px}
+#tourCard button.tr-go{font-family:inherit;font-weight:650;font-size:1rem}
+#tourCard .tr-slide .tr-txt{line-height:1.48;max-width:38ch;margin-inline:auto}
+@media(prefers-reduced-motion:reduce){#tourCard .tr-track,#tourCard .tr-dots i{transition:none!important}}
+@media(max-height:520px){#tourCard{max-height:92dvh;overflow-y:auto}}

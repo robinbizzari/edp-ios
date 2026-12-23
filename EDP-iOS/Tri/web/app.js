@@ -2407,10 +2407,15 @@ function welcomeTour(opts, force) {
   w.style.setProperty('--tr-c', opts.accent || '#007aff');
   const e = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
   w.innerHTML = `<div id="tourCard"><div style="overflow:hidden"><div class="tr-track">${S.map(s => `<div class="tr-slide"><div class="tr-ic">${s.icon}</div><h2>${e(s.title)}</h2><p class="tr-txt">${e(s.text)}</p></div>`).join('')}</div></div>
-    <div class="tr-dots">${S.map(() => '<i></i>').join('')}</div><div class="tr-row"><button class="tr-skip">Passer</button><button class="tr-go">Suivant</button></div></div>`;
+    <div class="tr-count" role="status" aria-atomic="true"></div><div class="tr-dots" aria-hidden="true">${S.map(() => '<i></i>').join('')}</div><div class="tr-row"><button class="tr-skip">Passer</button><button class="tr-go">Suivant</button></div></div>`;
   document.body.appendChild(w);
   const track = w.querySelector('.tr-track'), go = w.querySelector('.tr-go'), skip = w.querySelector('.tr-skip');
-  const draw = () => { track.style.transform = `translateX(${-i * 100}%)`; w.querySelectorAll('.tr-dots i').forEach((d, k) => d.classList.toggle('on', k === i)); go.textContent = i === S.length - 1 ? (opts.done || 'C’est parti') : 'Suivant'; skip.style.visibility = i === S.length - 1 ? 'hidden' : 'visible'; };
+  const draw = () => {
+    track.querySelectorAll('.tr-slide').forEach((slide,n)=>slide.setAttribute('aria-hidden',String(n !== i)));
+    const count = w.querySelector('.tr-count');
+    count.textContent = 'Étape ' + (i + 1) + ' sur ' + S.length;
+    count.setAttribute('aria-label', count.textContent + ' · ' + S[i].title);
+    track.style.transform = `translateX(${-i * 100}%)`; w.querySelectorAll('.tr-dots i').forEach((d, k) => d.classList.toggle('on', k === i)); go.textContent = i === S.length - 1 ? (opts.done || 'C’est parti') : 'Suivant'; skip.style.visibility = i === S.length - 1 ? 'hidden' : 'visible'; };
   const close = () => { try { localStorage.setItem(KEY, '1'); } catch (er) {} w.remove(); };
   go.onclick = () => { if (i < S.length - 1) { i++; draw(); } else close(); };
   skip.onclick = close;
