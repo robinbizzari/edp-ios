@@ -1,0 +1,24 @@
+﻿name: Distribuer Tri 1.1.4
+on:
+  push:
+    branches: [test/tri-optimisation]
+    paths: [.github/workflows/tri-114.yml]
+permissions:
+  contents: write
+  actions: read
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 51360623778
+          name: Tri-test
+      - name: Vérifier le paquet et la référence puis publier
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          echo 'd0f1761a847f18ac7e8cfc11b95e5c6913dcf300f848218e9d1f65dd1578d739  Tri.ipa' | sha256sum -c -
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/tri-1.1.4" --jq .object.sha)" = 5d97f172b4b40b60e2d9dec049360a5393975b52
+          gh release create tri-1.1.4 Tri.ipa --verify-tag --repo "$GITHUB_REPOSITORY" --prerelease --latest=false --title "Tri 1.1.4 · iPhone" --notes "Version d’essai pour AltStore Classic. Téléchargez Tri.ipa. Optimisations par petits lots, vérification des copies, historique et gestes de confirmation. Essayez sur quelques copies avant de traiter une photothèque complète. La suppression des originaux est facultative."

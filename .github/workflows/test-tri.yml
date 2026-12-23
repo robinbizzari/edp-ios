@@ -1,7 +1,8 @@
-name: Vérification Tri iOS
+﻿name: Vérification Tri iOS
 on:
   push:
     branches: [test/tri-optimisation]
+    paths-ignore: [.github/workflows/tri-114.yml]
 permissions:
   contents: read
 jobs:
@@ -74,3 +75,4 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release create "tri-1.1.$GITHUB_RUN_NUMBER" Tri.ipa --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --latest=false --title "Tri 1.1.$GITHUB_RUN_NUMBER · iPhone" --notes "Version d’essai pour AltStore Classic. Téléchargez Tri.ipa. Optimisations par petits lots, vérification des copies, historique et gestes de confirmation. Essayez sur quelques copies avant de traiter une photothèque complète. La suppression des originaux est facultative."
+
