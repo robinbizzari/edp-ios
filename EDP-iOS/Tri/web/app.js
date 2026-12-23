@@ -228,8 +228,8 @@ function loadImage(file) {
   });
 }
 
-async function analyzeImage(file) {
-  const exif = await readExif(file);
+async function analyzeImage(file, nativeThumb=false) {
+  const exif = nativeThumb ? {} : await readExif(file);
   const { img, url } = await loadImage(file);
   const W = img.naturalWidth, H = img.naturalHeight;
   const s = Math.min(1, THUMB / Math.max(W, H));
@@ -267,7 +267,7 @@ async function analyzeImage(file) {
     if (bit < 32) h1 |= on << bit; else h2 |= on << (bit - 32);
     bit++;
   }
-  const thumb = await toBlob();
+  const thumb = nativeThumb ? null : await toBlob();
   const name = file.name || '';
   const ratio = Math.max(W, H) / Math.min(W, H);
   const phoneRatio = (ratio > 2.05 && ratio < 2.25) || (ratio > 1.76 && ratio < 1.79) || (ratio > 1.32 && ratio < 1.34 && W > 1500);
@@ -927,8 +927,10 @@ function spStore(j){
 function spCounts(j){
   return `${j.done}/${j.total} traités · ${Math.floor(100*j.done/j.total)} % · ${j.copies} vérifiés · ${j.failed} échecs · ${j.skip} sans gain`;
 }
+let pendingRequest;
 async function spPending(){
-  const p=await native('space.pending');
+  if(!pendingRequest)pendingRequest=native('space.pending').finally(()=>{pendingRequest=null});
+  const p=await pendingRequest;
   if(p?.version!==2 || !Array.isArray(p.pairs) || p.count!==p.pairs.length) throw Error(p?.error||'unknown');
   return p;
 }
@@ -1095,7 +1097,7 @@ async function spFinish(pairs,undo){
     draw('Actualisation de la photothèque');
     closeSheet();
     const refreshed=await importNative({quiet:true,optimisation:true});
-    if(!undo){await spTransfer(pairs[0].job,carry);rebuild()}
+    if(!undo){await spTransfer(pairs[0].job,carry);reorderGroups()}
     message=undo?'Copies retirées.':fmtSize(gain)+' de différence après suppression. Les originaux peuvent rester dans « Supprimés récemment ».';
     if(!refreshed)message+=' Actualisation incomplète. Relance l’analyse.';
   }catch(e){message=(confirmed?'Suppression confirmée. Actualisation à vérifier. ':'')+(spErrors[e.message]||spErrors.unknown)}
@@ -1754,11 +1756,11 @@ $('#btnEmptyApp').addEventListener('click', () => {
   const ids = trashList().map(p => p.id);
   confirmSheet(`Retirer les ${plural(ids.length, 'photo')} de l’appli ?`, 'Ça ne supprime rien de ta galerie : fais-le d’abord dans Photos (suppression guidée). L’appli les oubliera.', 'Retirer de l’appli', async () => { await removePhotos(ids); renderTrash(); });
 });
-async function removePhotos(ids, quiet) {
+async function removePhotos(ids, quiet, deferRebuild=false) {
   ids.forEach(id => { const u = thumbs.get(id); if (u) URL.revokeObjectURL(u); thumbs.delete(id); files.delete(id); origs.delete(id); P.delete(id); dirty.delete(id); });
   try { await DB.del('photos', ids); await DB.del('blobs', ids); } catch (e) {}
   undoStack.length = 0;
-  rebuild(); sw.built = false; updateBadges();
+  if(!deferRebuild){rebuild();updateBadges()} sw.built=false;
   if (!quiet) toast(`${plural(ids.length, 'photo retirée', 'photos retirées')} de l’appli`);
 }
 
@@ -2451,7 +2453,7 @@ function confetti() {
    Appli native (AltStore) : photothèque complète, vraie suppression
    ========================================================= */
 let anLock = Promise.resolve();
-const analyzeLocked = blob => { const p = anLock.then(() => analyzeImage(blob)); anLock = p.catch(() => {}); return p; };   // le canevas d'analyse est partagé
+const analyzeLocked = blob => { const p = anLock.then(() => analyzeImage(blob,true)); anLock = p.catch(() => {}); return p; };   // le canevas d'analyse est partagé
 
 function setupNative() {
   document.documentElement.classList.add('native');
@@ -2486,7 +2488,7 @@ async function scanNative(opt){
   if(present.size!==list.length)throw Error('identifiants');
   if(r.limited===false&&list.length>0){
     const gone=[...P.keys()].filter(id=>isPh(id)&&(videos||P.get(id)?.kind!=='video')&&!present.has(id));
-    if(gone.length)await removePhotos(gone,true);
+    if(gone.length)await removePhotos(gone,true,true);
   }
   for(const a of list){
     const p=P.get('ph:'+a.id);if(!p)continue;

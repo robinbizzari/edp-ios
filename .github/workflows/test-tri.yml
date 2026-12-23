@@ -8,6 +8,9 @@ jobs:
   tri:
     runs-on: macos-15-intel
     timeout-minutes: 35
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: "1"
+      HOMEBREW_NO_INSTALL_CLEANUP: "1"
     steps:
       - uses: actions/checkout@v4
         with:
@@ -21,6 +24,7 @@ jobs:
           node --check EDP-iOS/Tri/web/app.js
           node test-tri.cjs
           node tests/test.cjs
+          node tests/gallery.cjs
       - name: Tester JPEG, PNG et image tronquée avec ImageIO
         run: |
           xcrun swiftc EDP-iOS/Tri/TriPhotoCodec.swift tests/TestPhotos.swift -o "$RUNNER_TEMP/test-photos"
@@ -28,16 +32,36 @@ jobs:
       - name: Compiler Tri uniquement
         working-directory: EDP-iOS
         run: |
-          brew install xcodegen
+          command -v xcodegen || brew install xcodegen
           xcodegen generate
           xcodebuild -project EDP.xcodeproj -scheme Tri -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO MARKETING_VERSION="1.1.$GITHUB_RUN_NUMBER" CURRENT_PROJECT_VERSION="$((1000+GITHUB_RUN_NUMBER))" build
           mkdir Payload
           cp -R build/Build/Products/Release-iphoneos/Tri.app Payload/
           test -s Payload/Tri.app/web/app.js
           ditto -c -k --keepParent Payload Tri.ipa
+          unzip -tq Tri.ipa
+          test "$(plutil -extract CFBundleIdentifier raw Payload/Tri.app/Info.plist)" = "fr.bizzari.tri"
+          test -s Payload/Tri.app/Tri
+          cmp Tri/web/app.js Payload/Tri.app/web/app.js
       - uses: actions/upload-artifact@v4
         with:
           name: Tri-test
           path: EDP-iOS/Tri.ipa
           retention-days: 7
           if-no-files-found: error
+  distribution:
+    if: startsWith(github.event.head_commit.message, '[IPA] ') && github.ref == 'refs/heads/test/tri-optimisation'
+    needs: tri
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: Tri-test
+      - name: Publier Tri seulement
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "tri-1.1.$GITHUB_RUN_NUMBER" Tri.ipa --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --latest=false --title "Tri 1.1.$GITHUB_RUN_NUMBER · iPhone" --notes "Version d’essai pour AltStore Classic. Téléchargez Tri.ipa. Optimisations par petits lots, vérification des copies, historique et gestes de confirmation. Essayez sur quelques copies avant de traiter une photothèque complète. La suppression des originaux est facultative."

@@ -100,7 +100,7 @@ extension PhotoLibrary {
     }
 
 
-    private enum Prepared { case file(URL), failed, problem(Failure) }
+    private enum Prepared { case file(URL,Int64), failed, problem(Failure) }
     private static func discard(_ url: URL) { try? FileManager.default.removeItem(at:url) }
 
     private static func waitFor<T>(_ start: (@escaping (T)->Void)->Void) -> T {
@@ -211,11 +211,21 @@ extension PhotoLibrary {
     private static func exportVideo(_ asset: PHAsset, _ strong: Bool, _ phase: @escaping (String)->Void, _ out: @escaping (Prepared)->Void) {
         let options = PHVideoRequestOptions()
         options.isNetworkAccessAllowed = true
-        options.version = .current
+        options.version = .original
         options.deliveryMode = .highQualityFormat
         let received = Once<AVAsset?> { av in
             DispatchQueue.global(qos:.userInitiated).async {
                 guard av != nil else { out(.problem(.cloud)); return }
+                // Prefer the actual original file length. Reading the complete
+                // video just to count bytes can trigger a second iCloud transfer.
+                let localSize = (av as? AVURLAsset).map { fileSize($0.url) } ?? 0
+                let before: Int64
+                do {
+                    if localSize > 0 { before = localSize } else { before = try originalBytes(asset) }
+                    try active()
+                } catch { out(.problem((error as? Failure) ?? .unavailable)); return }
+                if let available = try? FileManager.default.temporaryDirectory.resourceValues(forKeys:[.volumeAvailableCapacityForImportantUsageKey]).volumeAvailableCapacityForImportantUsage,
+                   available < 32_000_000 { out(.problem(.storage)); return }
                 phase("convert")
                 let preset = strong ? AVAssetExportPreset1280x720 : AVAssetExportPresetHEVC1920x1080
                 guard let av = av, let session = AVAssetExportSession(asset:av,presetName:preset),
@@ -230,8 +240,14 @@ extension PhotoLibrary {
                     guard session.status == .completed,
                           av.tracks(withMediaType:.audio).isEmpty || !movie.tracks(withMediaType:.audio).isEmpty,
                           !av.tracks(withMediaType:.video).contains(where:{ $0.hasMediaCharacteristic(.containsHDRVideo) }) || movie.tracks(withMediaType:.video).contains(where:{ $0.hasMediaCharacteristic(.containsHDRVideo) })
-                    else { discard(url); out(.failed); return }
-                    out(.file(url))
+                    else {
+                        discard(url)
+                        if session.status == .cancelled { out(.problem(.timeout)) }
+                        else if (session.error as NSError?)?.code == AVError.Code.diskFull.rawValue { out(.problem(.storage)) }
+                        else { out(.failed) }
+                        return
+                    }
+                    out(.file(url,before))
                 }
             }
         }
@@ -380,15 +396,11 @@ extension PhotoLibrary {
         let before: Int64
         let url: URL
         if mode == "bigvid" {
-            before = try originalBytes(asset)
-            try active()
-            if let available = try? FileManager.default.temporaryDirectory.resourceValues(forKeys:[.volumeAvailableCapacityForImportantUsageKey]).volumeAvailableCapacityForImportantUsage,
-               available < before + 32_000_000 { throw Failure.storage }
             let result: Prepared = waitFor { callback in exportVideo(asset,strong,stage,callback) }
             switch result {
             case .failed: throw Failure.conversion
             case .problem(let error): throw error
-            case .file(let exported): url = exported
+            case .file(let exported,let size): url = exported; before = size
             }
         } else {
             (url,before) = try photoFile(asset,live:mode == "live",stage:stage)
