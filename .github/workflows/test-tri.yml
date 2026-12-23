@@ -1,0 +1,39 @@
+﻿name: Vérification Tri iOS
+on:
+  push:
+    branches: [test/tri-optimisation]
+permissions:
+  contents: read
+jobs:
+  tri:
+    runs-on: macos-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+      - name: Tests de l’interface
+        run: |
+          npm ci --ignore-scripts --prefix tests
+          node --check EDP-iOS/Tri/web/app.js
+          node test-tri.cjs
+          node tests/test.cjs
+      - name: Compiler Tri uniquement
+        working-directory: EDP-iOS
+        run: |
+          brew install xcodegen
+          xcodegen generate
+          xcodebuild -project EDP.xcodeproj -scheme Tri -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CURRENT_PROJECT_VERSION="$GITHUB_RUN_NUMBER" build
+          mkdir Payload
+          cp -R build/Build/Products/Release-iphoneos/Tri.app Payload/
+          test -s Payload/Tri.app/web/app.js
+          ditto -c -k --keepParent Payload Tri.ipa
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Tri-test
+          path: EDP-iOS/Tri.ipa
+          retention-days: 7
+          if-no-files-found: error

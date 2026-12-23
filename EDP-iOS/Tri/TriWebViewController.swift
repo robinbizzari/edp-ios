@@ -52,7 +52,7 @@ final class TriWebViewController: UIViewController, WKScriptMessageHandler, WKNa
     static let bridgeScript = """
     (function () {
       if (window.TriNative) return;
-      var pending = {}, next = 0;
+      var pending = {}, next = Date.now() * 1000;
       window.TriNative = {
         isNative: true, platform: 'ios', version: '1.0',
         call: function (type, payload) {
@@ -142,23 +142,10 @@ final class TriWebViewController: UIViewController, WKScriptMessageHandler, WKNa
             do { try data.write(to: url); presentShare([url]); reply(true, [String: Any]()) }
             catch { reply(false, "Impossible de préparer le fichier.") }
 
-        // Gagner de la place : chaque fonction recrée les photos et supprime les originales (une confirmation iOS)
-        // Gagner de la place : petits lots (copies créées tout de suite), puis une seule confirmation pour les originaux
-        case "space.lot":
-            let mode = payload["mode"] as? String ?? "jpg"
-            PhotoLibrary.convertLot(mode: mode, ids: Array(ids.prefix(40)), strong: (payload["strong"] as? Bool) ?? false,
-                                    progress: { [weak self] d in self?.emit("space", ["done": d]) }) { r in
-                reply(true, ["created": r.created, "saved": r.saved, "noGain": r.noGain, "failed": r.failed, "error": r.error ?? "",
-                             "pending": PhotoLibrary.pendingInfo()])
-            }
-        case "space.pending":
-            reply(true, PhotoLibrary.pendingInfo())
-        case "space.finish":
-            PhotoLibrary.finishPending { ok, count, saved, err in
-                reply(true, ["done": ok, "count": count, "saved": saved, "error": err ?? ""])
-            }
-        case "space.undo":
-            PhotoLibrary.undoPending { ok in reply(true, ["done": ok]) }
+        case "space.lot", "space.pending", "space.finish", "space.undo":
+            PhotoLibrary.space(type, payload, { [weak self] phase in
+                self?.emit("space", ["phase":phase])
+            }, reply)
         case "keepAwake":
             // pendant un long travail, l'écran ne se met pas en veille (sinon iOS met Tri en pause)
             UIApplication.shared.isIdleTimerDisabled = (payload["on"] as? Bool) ?? false

@@ -493,3 +493,11 @@ html,body{touch-action:pan-x pan-y;-webkit-text-size-adjust:100%;overscroll-beha
 .taste{background:var(--card);border-radius:20px;padding:14px 16px;box-shadow:var(--shadow);margin:8px 0}
 .taste-k{font-size:12px;font-weight:700;color:var(--accent)}.taste p{margin:4px 0 10px;font-size:15px}
 .taste-no{display:block;margin:8px auto 0;font-size:13px;color:var(--muted)}
+
+.sp-pages{justify-content:space-between;font-size:13px;font-variant-numeric:tabular-nums}
+.sp-pages .btn{min-height:44px;padding:0 10px;font-size:14px}
+#spTxt{font-variant-numeric:tabular-nums;line-height:1.45;overflow-wrap:anywhere}
+#spItems p,#pendCard p{overflow-wrap:anywhere}
+#spItems summary,#sheet details summary{padding:12px 0;min-height:44px}
+#spItems .btn,#pendCard .btn{margin-top:8px;min-height:44px;height:auto;white-space:normal}
+#spBar{transition:none}
