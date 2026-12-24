@@ -38,6 +38,13 @@ final class WebViewController: UIViewController, WKScriptMessageHandler, WKNavig
         web.scrollView.pinchGestureRecognizer?.isEnabled = false
         web.isOpaque = false
         let background = UIColor(named: "LaunchBg") ?? .systemBackground
+        let accent = UIColor { traits in
+            traits.userInterfaceStyle == .dark
+                ? UIColor(red: 0.55, green: 0.67, blue: 1, alpha: 1)
+                : UIColor(red: 0.19, green: 0.34, blue: 0.81, alpha: 1)
+        }
+        web.tintColor = accent
+        refresher.tintColor = accent
         web.backgroundColor = background
         web.scrollView.backgroundColor = background
         if #available(iOS 16.4, *) { web.isInspectable = true }
